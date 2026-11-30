@@ -4,13 +4,40 @@ import { prisma, ensurePrismaWal } from '@/lib/db';
 import { hashPassword } from '@/lib/auth';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 
+function normalizeIndianPhone(raw: string): string | null {
+  let digits = raw.replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    digits = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  if (!/^[6-9]\d{9}$/.test(digits)) {
+    return null;
+  }
+  return `+91 ${digits}`;
+}
+
 const requestSchema = z.object({
-  shopName: z.string().min(2).max(100),
-  cityArea: z.string().min(2).max(100),
-  ownerName: z.string().min(2).max(100),
-  phone: z.string().min(8).max(20),
-  email: z.string().email(),
-  password: z.string().min(6).max(100),
+  ownerName: z.string().trim().min(2, 'Owner Full Name must be at least 2 characters.').max(100),
+  shopName: z.string().trim().min(2, 'Shop Name must be at least 2 characters.').max(100),
+  email: z
+    .string()
+    .trim()
+    .email('Enter a valid email address (e.g. you@gmail.com).')
+    .regex(/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, 'Enter a valid email address with a domain.'),
+  phone: z.string().trim().min(1, 'Phone number is required.').max(20),
+  password: z
+    .string()
+    .min(6, 'Password must be at least 6 characters.')
+    .max(100, 'Password must be under 100 characters.'),
+  address: z.string().trim().min(3, 'Enter your shop street / building address.').max(240),
+  area: z.string().trim().min(2, 'Enter your area or locality.').max(100),
+  city: z.string().trim().min(2, 'Enter your city.').max(100),
+  state: z.string().trim().min(2, 'Select your state.').max(80),
+  pincode: z
+    .string()
+    .trim()
+    .regex(/^[1-9]\d{5}$/, 'Enter a valid 6-digit Indian pincode.'),
   estDailyOrders: z.string().max(60).optional().default(''),
   website: z.string().optional(), // honeypot
 });
@@ -31,17 +58,32 @@ export async function POST(req: Request) {
 
     const parsed = requestSchema.safeParse(body);
     if (!parsed.success) {
+      const issue = parsed.error.issues[0];
       return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || 'Please fill all required fields correctly.' },
+        {
+          error: issue?.message || 'Please check your form inputs.',
+          field: issue?.path?.[0] || null,
+        },
         { status: 400 }
       );
     }
 
-    const email = parsed.data.email.trim().toLowerCase();
+    const normalizedPhone = normalizeIndianPhone(parsed.data.phone);
+    if (!normalizedPhone) {
+      return NextResponse.json(
+        {
+          error: 'Phone number must be a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.',
+          field: 'phone',
+        },
+        { status: 400 }
+      );
+    }
+
+    const email = parsed.data.email.toLowerCase();
     const existing = await prisma.shop.findUnique({ where: { email } });
     if (existing) {
       return NextResponse.json(
-        { error: 'An account with this email already exists.' },
+        { error: 'An account with this email already exists.', field: 'email' },
         { status: 409 }
       );
     }
@@ -49,13 +91,18 @@ export async function POST(req: Request) {
     const passwordHash = await hashPassword(parsed.data.password);
     await prisma.shop.create({
       data: {
-        name: parsed.data.shopName.trim(),
-        cityArea: parsed.data.cityArea.trim(),
-        ownerName: parsed.data.ownerName.trim(),
-        phone: parsed.data.phone.trim(),
+        name: parsed.data.shopName,
+        ownerName: parsed.data.ownerName,
+        phone: normalizedPhone,
         email,
         passwordHash,
-        estDailyOrders: parsed.data.estDailyOrders.trim(),
+        address: parsed.data.address,
+        area: parsed.data.area,
+        city: parsed.data.city,
+        state: parsed.data.state,
+        pincode: parsed.data.pincode,
+        cityArea: `${parsed.data.area}, ${parsed.data.city}`,
+        estDailyOrders: (parsed.data.estDailyOrders || '').trim(),
         status: 'PENDING',
       },
     });

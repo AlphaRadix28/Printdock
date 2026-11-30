@@ -53,9 +53,23 @@ export async function POST(req: Request) {
     }
 
     const q = parsed.data.identifier.trim();
+    const digitsOnly = q.replace(/\D/g, '');
+    const tenDigits =
+      digitsOnly.length === 12 && digitsOnly.startsWith('91')
+        ? digitsOnly.slice(2)
+        : digitsOnly.length === 10
+        ? digitsOnly
+        : '';
+
     const shop = await prisma.shop.findFirst({
       where: {
-        OR: [{ email: q.toLowerCase() }, { phone: q }],
+        OR: [
+          { email: q.toLowerCase() },
+          { phone: q },
+          ...(tenDigits
+            ? [{ phone: `+91 ${tenDigits}` }, { phone: `+91${tenDigits}` }, { phone: tenDigits }]
+            : []),
+        ],
       },
     });
 

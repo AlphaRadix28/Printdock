@@ -11,6 +11,11 @@ model Shop {
   id                Int            @id @default(autoincrement())
   name              String
   cityArea          String         @default("")
+  address           String         @default("")
+  area              String         @default("")
+  city              String         @default("")
+  state             String         @default("")
+  pincode           String         @default("")
   slug              String?        @unique
   ownerName         String
   phone             String
@@ -125,11 +130,15 @@ model GlobalSetting {
 }
 
 model Announcement {
-  id        Int      @id @default(autoincrement())
-  title     String
-  message   String
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
+  id              Int       @id @default(autoincrement())
+  title           String
+  message         String
+  targetShopId    Int?
+  durationMinutes Int       @default(5)
+  startsAt        DateTime  @default(now())
+  expiresAt       DateTime?
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
 }
 
 model AdminLog {

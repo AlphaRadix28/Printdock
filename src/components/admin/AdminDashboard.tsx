@@ -31,6 +31,11 @@ interface ShopRow {
   id: number;
   name: string;
   cityArea: string;
+  address?: string;
+  area?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
   slug: string | null;
   ownerName: string;
   phone: string;
@@ -70,7 +75,17 @@ interface OverviewPayload {
   };
   shops: ShopRow[];
   chartData: ChartPoint[];
-  announcements: Array<{ id: number; title: string; message: string; isActive: boolean; createdAt: string }>;
+  announcements: Array<{
+    id: number;
+    title: string;
+    message: string;
+    targetShopId: number | null;
+    durationMinutes: number;
+    startsAt: string;
+    expiresAt: string | null;
+    isActive: boolean;
+    createdAt: string;
+  }>;
   logs: Array<{ id: number; action: string; targetShopId: number | null; details: string; createdAt: string }>;
   settings: {
     defaultMaxFileMb: number;
@@ -169,6 +184,10 @@ export function AdminDashboard({
 
   const [announcementTitle, setAnnouncementTitle] = useState('');
   const [announcementMsg, setAnnouncementMsg] = useState('');
+  const [announcementTargetShopId, setAnnouncementTargetShopId] = useState<string>('all');
+  const [announcementDurationMin, setAnnouncementDurationMin] = useState(5);
+  const [announcementStartsAt, setAnnouncementStartsAt] = useState('');
+  const [announcementExpiresAt, setAnnouncementExpiresAt] = useState('');
 
   const [globalSettings, setGlobalSettings] = useState({
     defaultMaxFileMb: 50,
@@ -304,16 +323,31 @@ export function AdminDashboard({
 
   async function handlePostAnnouncement(e: React.FormEvent) {
     e.preventDefault();
+    setFeedback('');
     const res = await fetch('/api/admin/announcements', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: announcementTitle, message: announcementMsg }),
+      body: JSON.stringify({
+        title: announcementTitle,
+        message: announcementMsg,
+        targetShopId: announcementTargetShopId === 'all' ? null : Number(announcementTargetShopId),
+        durationMinutes: Math.max(1, Number(announcementDurationMin) || 5),
+        startsAt: announcementStartsAt ? new Date(announcementStartsAt).toISOString() : null,
+        expiresAt: announcementExpiresAt ? new Date(announcementExpiresAt).toISOString() : null,
+      }),
     });
-    if (res.ok) {
-      setAnnouncementTitle('');
-      setAnnouncementMsg('');
-      void loadOverview();
+    const d = await res.json();
+    if (!res.ok) {
+      setFeedback(d.error || 'Could not publish announcement');
+      return;
     }
+    setAnnouncementTitle('');
+    setAnnouncementMsg('');
+    setAnnouncementTargetShopId('all');
+    setAnnouncementDurationMin(5);
+    setAnnouncementStartsAt('');
+    setAnnouncementExpiresAt('');
+    void loadOverview();
   }
 
   async function toggleAnnouncement(id: number, isActive: boolean) {
@@ -323,6 +357,17 @@ export function AdminDashboard({
       body: JSON.stringify({ id, isActive: !isActive }),
     });
     void loadOverview();
+  }
+
+  async function deleteAnnouncement(id: number) {
+    if (!window.confirm('Delete this announcement permanently?')) return;
+    const res = await fetch(`/api/admin/announcements?id=${id}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      setFeedback('Announcement deleted.');
+      void loadOverview();
+    }
   }
 
   async function saveGlobalSettings(e: React.FormEvent) {
@@ -515,6 +560,12 @@ export function AdminDashboard({
                         {s.ownerName} • {s.phone}
                       </p>
                       <p className="text-[11px] text-slate-400">{s.email}</p>
+                      {(s.address || s.cityArea) && (
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {[s.address, s.area, s.city, s.state, s.pincode].filter(Boolean).join(', ') ||
+                            s.cityArea}
+                        </p>
+                      )}
                     </td>
                     <td className="p-3.5">
                       <span
@@ -675,7 +726,24 @@ export function AdminDashboard({
               onSubmit={handlePostAnnouncement}
               className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200 space-y-4"
             >
-              <h2 className="font-bold text-base">Broadcast Announcement to All Shopkeepers</h2>
+              <h2 className="font-bold text-base">Create &amp; Schedule Announcement</h2>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Target Shopkeeper
+                </label>
+                <select
+                  value={announcementTargetShopId}
+                  onChange={(e) => setAnnouncementTargetShopId(e.target.value)}
+                  className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                >
+                  <option value="all">All Shops (Broadcast)</option>
+                  {data.shops.map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.name} ({s.ownerName})
+                    </option>
+                  ))}
+                </select>
+              </div>
               <input
                 required
                 placeholder="Title (e.g. Scheduled Maintenance Tonight)"
@@ -686,11 +754,48 @@ export function AdminDashboard({
               <textarea
                 required
                 rows={3}
-                placeholder="Message visible on every shopkeeper dashboard..."
+                placeholder="Message shown to shopkeeper(s)..."
                 value={announcementMsg}
                 onChange={(e) => setAnnouncementMsg(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 p-3 text-sm"
               />
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Visible After Login (min)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={announcementDurationMin}
+                    onChange={(e) => setAnnouncementDurationMin(Number(e.target.value) || 5)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Start Time (Optional)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={announcementStartsAt}
+                    onChange={(e) => setAnnouncementStartsAt(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 px-2.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    End Time (Optional)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={announcementExpiresAt}
+                    onChange={(e) => setAnnouncementExpiresAt(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 px-2.5 text-xs"
+                  />
+                </div>
+              </div>
               <button
                 type="submit"
                 className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-700"
@@ -700,27 +805,61 @@ export function AdminDashboard({
             </form>
 
             <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200 space-y-3">
-              <h2 className="font-bold text-base">Recent Announcements</h2>
-              {data.announcements.map((a) => (
-                <div
-                  key={a.id}
-                  className="rounded-xl border border-slate-200 p-3 flex items-start justify-between gap-3"
-                >
-                  <div>
-                    <p className="font-bold text-sm">{a.title}</p>
-                    <p className="text-xs text-slate-600 mt-0.5">{a.message}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => toggleAnnouncement(a.id, a.isActive)}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold shrink-0 ${
-                      a.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'
-                    }`}
-                  >
-                    {a.isActive ? 'Active' : 'Hidden'}
-                  </button>
-                </div>
-              ))}
+              <h2 className="font-bold text-base">Recent Announcements ({data.announcements.length})</h2>
+              {data.announcements.length === 0 ? (
+                <p className="text-xs text-slate-500">No announcements created yet.</p>
+              ) : (
+                data.announcements.map((a) => {
+                  const targetShop = a.targetShopId
+                    ? data.shops.find((s) => s.id === a.targetShopId)?.name || `Shop #${a.targetShopId}`
+                    : 'All Shops';
+                  return (
+                    <div
+                      key={a.id}
+                      className="rounded-xl border border-slate-200 p-3.5 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-bold text-sm">{a.title}</p>
+                          <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                            {targetShop}
+                          </span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                            {a.durationMinutes}m after login
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1">{a.message}</p>
+                        {(a.startsAt || a.expiresAt) && (
+                          <p className="text-[10px] text-slate-400 mt-1">
+                            Active from {new Date(a.startsAt).toLocaleString()}
+                            {a.expiresAt ? ` until ${new Date(a.expiresAt).toLocaleString()}` : ''}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleAnnouncement(a.id, a.isActive)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                            a.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {a.isActive ? 'Active' : 'Hidden'}
+                        </button>
+                        <button
+                          type="button"
+                          title="Delete announcement"
+                          aria-label={`Delete ${a.title}`}
+                          onClick={() => deleteAnnouncement(a.id)}
+                          className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         )}

@@ -25,7 +25,10 @@ import {
   PlayCircle,
   Printer,
   QrCode,
+  Save,
   Settings,
+  Store,
+  Upload,
   Wifi,
   WifiOff,
   X,
@@ -33,7 +36,7 @@ import {
 } from 'lucide-react';
 import { PrintdockLogo } from '@/components/PrintdockLogo';
 import { DarkModeToggle } from '@/components/shopkeeper/DarkModeToggle';
-import { PRESET_REJECT_REASONS } from '@/lib/shared-constants';
+import { PAPER_SIZE_PRESETS, PRESET_REJECT_REASONS } from '@/lib/shared-constants';
 import { formatAgo, formatBytes } from '@/lib/time';
 
 interface OrderFileDto {
@@ -84,6 +87,7 @@ interface AnnouncementDto {
   id: number;
   title: string;
   message: string;
+  durationMinutes: number;
 }
 
 interface SummaryRow {
@@ -104,6 +108,7 @@ interface ShopProfile {
   name: string;
   slug: string;
   cityArea: string;
+  logoPath?: string | null;
   isPaused: boolean;
 }
 
@@ -146,6 +151,23 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
   const summaryDialogRef = useRef<HTMLDialogElement>(null);
   const previewDialogRef = useRef<HTMLDialogElement>(null);
   const rejectDialogRef = useRef<HTMLDialogElement>(null);
+  const shopHubDialogRef = useRef<HTMLDialogElement>(null);
+
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [hubTab, setHubTab] = useState<'account' | 'settings' | 'poster'>('account');
+  const [hubMsg, setHubMsg] = useState('');
+  const [hubErr, setHubErr] = useState('');
+  const [hubSaving, setHubSaving] = useState(false);
+  const [settingsForm, setSettingsForm] = useState({
+    name: initialShop.name,
+    cityArea: initialShop.cityArea,
+    posterText: 'Scan QR to Upload & Print Instantly — Auto-Deleted in 30 Mins!',
+    maxFileSizeMb: 50,
+    paperSizes: ['A4', 'Passport Size'] as string[],
+    currentPassword: '',
+    newPassword: '',
+  });
+  const [qrData, setQrData] = useState<{ shopUrl: string; qrDataUrl: string } | null>(null);
 
   const [summaryData, setSummaryData] = useState<{ today: SummaryRow; history: SummaryRow[] } | null>(
     null
@@ -187,7 +209,14 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
     attachLightDismiss(summaryDialogRef.current);
     attachLightDismiss(previewDialogRef.current);
     attachLightDismiss(rejectDialogRef.current);
+    attachLightDismiss(shopHubDialogRef.current);
   }, [attachLightDismiss]);
+
+  // Tick every 5s to auto-expire announcements after their configured post-login minutes
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 5000);
+    return () => clearInterval(t);
+  }, []);
 
   useEffect(() => {
     if (typeof Notification === 'undefined') {
@@ -386,6 +415,129 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
     }
   }
 
+  async function openShopHub(initialTab: 'account' | 'settings' | 'poster' = 'account') {
+    setHubTab(initialTab);
+    setHubMsg('');
+    setHubErr('');
+    shopHubDialogRef.current?.showModal();
+    try {
+      const [meRes, qrRes] = await Promise.all([
+        fetch('/api/shop/me', { cache: 'no-store' }),
+        fetch('/api/shop/qr', { cache: 'no-store' }),
+      ]);
+      if (meRes.ok) {
+        const d = await meRes.json();
+        setShop((prev) => ({
+          ...prev,
+          name: d.name,
+          cityArea: d.cityArea || '',
+          logoPath: d.logoPath,
+        }));
+        setSettingsForm((prev) => ({
+          ...prev,
+          name: d.name,
+          cityArea: d.cityArea || '',
+          posterText: d.posterText || prev.posterText,
+          maxFileSizeMb: d.maxFileSizeMb || 50,
+          paperSizes: d.paperSizes || ['A4', 'Passport Size'],
+        }));
+      }
+      if (qrRes.ok) {
+        setQrData(await qrRes.json());
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function saveHubSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setHubMsg('');
+    setHubErr('');
+    setHubSaving(true);
+    try {
+      const res = await fetch('/api/shop/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: settingsForm.name,
+          cityArea: settingsForm.cityArea,
+          posterText: settingsForm.posterText,
+          maxFileSizeMb: settingsForm.maxFileSizeMb,
+          paperSizes: settingsForm.paperSizes,
+          ...(settingsForm.newPassword
+            ? {
+                currentPassword: settingsForm.currentPassword,
+                newPassword: settingsForm.newPassword,
+              }
+            : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setHubErr(data.error || 'Failed to save settings');
+        return;
+      }
+      setShop((prev) => ({ ...prev, name: settingsForm.name, cityArea: settingsForm.cityArea }));
+      setSettingsForm((prev) => ({ ...prev, currentPassword: '', newPassword: '' }));
+      setHubMsg('Settings saved!');
+    } finally {
+      setHubSaving(false);
+    }
+  }
+
+  async function handleHubLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setHubMsg('');
+    setHubErr('');
+    const fd = new FormData();
+    fd.append('logo', file);
+    const res = await fetch('/api/shop/logo', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (res.ok) {
+      setShop((prev) => ({ ...prev, logoPath: data.logoPath }));
+      setHubMsg('Shop logo updated!');
+    } else {
+      setHubErr(data.error || 'Logo upload failed');
+    }
+  }
+
+  function toggleHubPaperSize(sz: string) {
+    setSettingsForm((prev) => {
+      const exists = prev.paperSizes.includes(sz);
+      const next = exists ? prev.paperSizes.filter((x) => x !== sz) : [...prev.paperSizes, sz];
+      next.sort((a, b) => {
+        const order = ['A4', 'Passport Size'];
+        const ia = order.indexOf(a);
+        const ib = order.indexOf(b);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return 0;
+      });
+      return { ...prev, paperSizes: next };
+    });
+  }
+
+  function handleTestPrint() {
+    const w = window.open('', '_blank', 'width=600,height=500');
+    if (!w) {
+      setHubErr('Popups are blocked! Please allow popups for this site in your browser address bar.');
+      return;
+    }
+    w.document.write(`
+      <html><head><title>Printdock Test Print</title></head>
+      <body style="font-family:sans-serif;padding:40px;text-align:center;">
+        <h1>Printdock Test Print</h1>
+        <p>Shop: <strong>${shop.name}</strong></p>
+        <p>Your printer &amp; browser print dialog are working properly!</p>
+        <script>window.onload=function(){window.print();}</script>
+      </body></html>
+    `);
+    w.document.close();
+  }
+
   async function handleLogout() {
     await fetch('/api/auth/logout', { method: 'POST' });
     router.push('/login');
@@ -393,6 +545,49 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
   const allOrders = [...activeOrders, ...completedOrders];
   const selectedOrder = allOrders.find((o) => o.id === selectedOrderId) || null;
+
+  // Filter announcements to those still within their post-login durationMinutes window
+  const visibleAnnouncements = announcements
+    .map((ann) => {
+      const key = `printdock_ann_${shop.id}_${ann.id}`;
+      let firstSeenAt = nowTick;
+      let dismissed = false;
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = sessionStorage.getItem(key);
+          if (raw) {
+            const parsed = JSON.parse(raw) as { firstSeenAt: number; dismissed?: boolean };
+            firstSeenAt = parsed.firstSeenAt;
+            dismissed = Boolean(parsed.dismissed);
+          } else {
+            sessionStorage.setItem(key, JSON.stringify({ firstSeenAt: nowTick, dismissed: false }));
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const expiresAtMs = firstSeenAt + (ann.durationMinutes || 5) * 60 * 1000;
+      const remainingMin = Math.max(1, Math.ceil((expiresAtMs - nowTick) / 60000));
+      return { ...ann, visible: !dismissed && nowTick < expiresAtMs, remainingMin };
+    })
+    .filter((a) => a.visible);
+
+  function dismissAnnouncement(id: number) {
+    try {
+      const key = `printdock_ann_${shop.id}_${id}`;
+      sessionStorage.setItem(key, JSON.stringify({ firstSeenAt: nowTick, dismissed: true }));
+      setNowTick(Date.now());
+    } catch {
+      // ignore
+    }
+  }
+
+  const shopInitials = shop.name
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('');
 
   const customerUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/shop/${shop.slug}` : `/shop/${shop.slug}`;
@@ -500,43 +695,60 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
               <span className="hidden md:inline">Daily Summary</span>
             </button>
 
-            <Link
-              href="/settings#poster"
+            <button
+              type="button"
+              onClick={() => openShopHub('poster')}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700"
             >
               <QrCode className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <span className="hidden md:inline">QR Poster</span>
-            </Link>
+            </button>
 
-            <Link
-              href="/settings"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700"
-            >
-              <Settings className="h-4 w-4" />
-              <span className="hidden lg:inline">Settings</span>
-            </Link>
-
-            <DarkModeToggle />
-
+            {/* Top-Right Shop Logo Button (Opens In-Dashboard Hub: Settings, Dark Mode, Logout) */}
             <button
               type="button"
-              onClick={handleLogout}
-              aria-label="Log out"
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 text-slate-600 dark:text-slate-300 hover:text-red-600"
+              onClick={() => openShopHub('account')}
+              title="Shop Account, Settings, Dark Mode & Logout"
+              aria-label="Open shop account, settings and dark mode"
+              className="inline-flex items-center gap-2 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 pl-1.5 pr-2.5 py-1 hover:border-blue-500 hover:bg-slate-50 dark:hover:bg-slate-700 transition"
             >
-              <LogOut className="h-4 w-4" />
+              {shop.logoPath ? (
+                <img
+                  src={shop.logoPath}
+                  alt={shop.name}
+                  className="h-8 w-8 rounded-full object-cover bg-slate-100"
+                />
+              ) : (
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
+                  {shopInitials || <Store className="h-4 w-4" />}
+                </span>
+              )}
+              <ChevronDown className="h-3.5 w-3.5 text-slate-500 dark:text-slate-300" />
             </button>
           </div>
         </div>
       </header>
 
-      {/* Admin Announcements */}
-      {announcements.length > 0 && (
-        <div className="bg-blue-50 dark:bg-blue-950/60 border-b border-blue-200 dark:border-blue-900 px-4 py-2">
-          <div className="mx-auto flex max-w-[1600px] items-center gap-2 text-xs text-blue-900 dark:text-blue-100">
-            <Megaphone className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            <span className="font-bold">{announcements[0].title}:</span>
-            <span>{announcements[0].message}</span>
+      {/* Timed Admin Announcements */}
+      {visibleAnnouncements.length > 0 && (
+        <div className="bg-blue-50 dark:bg-blue-950/70 border-b border-blue-200 dark:border-blue-900 px-4 py-2 no-print">
+          <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 text-xs text-blue-900 dark:text-blue-100">
+            <div className="flex items-center gap-2 min-w-0">
+              <Megaphone className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="font-bold shrink-0">{visibleAnnouncements[0].title}:</span>
+              <span className="truncate">{visibleAnnouncements[0].message}</span>
+              <span className="rounded-full bg-blue-100 dark:bg-blue-900 px-2 py-0.5 text-[10px] font-semibold text-blue-700 dark:text-blue-300 shrink-0">
+                Hides in {visibleAnnouncements[0].remainingMin}m
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => dismissAnnouncement(visibleAnnouncements[0].id)}
+              aria-label="Dismiss announcement"
+              className="rounded-md p-1 hover:bg-blue-100 dark:hover:bg-blue-900 shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       )}
@@ -1223,6 +1435,348 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
             </div>
           </div>
         )}
+      </dialog>
+
+      {/* Native <dialog> 4: In-Dashboard Shop Account, Dark Mode, Settings & QR Poster Window */}
+      <dialog
+        ref={shopHubDialogRef}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        aria-labelledby="hub-title"
+        className="w-[95vw] max-w-2xl rounded-3xl bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl"
+      >
+        {/* Top Profile Header */}
+        <div className="no-print flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-6 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            {shop.logoPath ? (
+              <img
+                src={shop.logoPath}
+                alt={shop.name}
+                className="h-11 w-11 rounded-2xl object-cover ring-1 ring-slate-200 dark:ring-slate-700"
+              />
+            ) : (
+              <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-sm font-bold text-white shrink-0">
+                {shopInitials || <Store className="h-5 w-5" />}
+              </span>
+            )}
+            <div className="min-w-0">
+              <h1 id="hub-title" className="truncate text-base font-bold">
+                {shop.name}
+              </h1>
+              <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                /shop/{shop.slug} {shop.cityArea ? `• ${shop.cityArea}` : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => shopHubDialogRef.current?.close()}
+            className="rounded-lg p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Close shop menu"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Simple Tabs inside Window */}
+        <div className="no-print grid grid-cols-3 gap-1 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 px-6 py-2">
+          {[
+            { id: 'account', label: 'Account & Theme', icon: Store },
+            { id: 'settings', label: 'Shop Settings', icon: Settings },
+            { id: 'poster', label: 'QR Poster', icon: QrCode },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setHubTab(t.id as typeof hubTab)}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-xs font-bold transition ${
+                hubTab === t.id
+                  ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <t.icon className="h-3.5 w-3.5" />
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="p-6 max-h-[75vh] overflow-y-auto space-y-5">
+          {hubMsg && (
+            <div className="no-print rounded-xl bg-emerald-50 dark:bg-emerald-950/50 p-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              {hubMsg}
+            </div>
+          )}
+          {hubErr && (
+            <div className="no-print rounded-xl bg-red-50 dark:bg-red-950/50 p-3 text-xs font-semibold text-red-700 dark:text-red-300">
+              {hubErr}
+            </div>
+          )}
+
+          {hubTab === 'account' && (
+            <div className="space-y-5">
+              {/* Theme Switcher */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+                <p className="text-sm font-bold">Theme / Dark Mode</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Follow your computer or switch manually between Light &amp; Dark.
+                </p>
+                <DarkModeToggle variant="segmented" />
+              </div>
+
+              {/* Quick Shop Actions */}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setHubTab('settings')}
+                  className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 text-left hover:border-blue-500 transition"
+                >
+                  <Settings className="h-5 w-5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <div>
+                    <p className="text-sm font-bold">Edit Shop Settings</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Logo, paper sizes, password
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleTestPrint}
+                  className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 text-left hover:border-blue-500 transition"
+                >
+                  <Printer className="h-5 w-5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <div>
+                    <p className="text-sm font-bold">Test Printer</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Check print popup &amp; printer
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              {/* Customer Link */}
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Customer Upload Link
+                  </p>
+                  <p className="truncate font-mono text-xs font-bold">{customerUrl}</p>
+                </div>
+                <a
+                  href={`/shop/${shop.slug}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white"
+                >
+                  Open <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+
+              {/* Logout Button */}
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-red-600 py-3 text-sm font-bold text-white hover:bg-red-700 transition"
+              >
+                <LogOut className="h-4 w-4" /> Log Out of Shopkeeper Account
+              </button>
+            </div>
+          )}
+
+          {hubTab === 'settings' && (
+            <form onSubmit={saveHubSettings} className="space-y-4">
+              <div className="flex items-center gap-4">
+                <div className="h-14 w-14 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden flex items-center justify-center shrink-0">
+                  {shop.logoPath ? (
+                    <img src={shop.logoPath} alt={shop.name} className="h-full w-full object-cover" />
+                  ) : (
+                    <Store className="h-6 w-6 text-slate-400" />
+                  )}
+                </div>
+                <label className="cursor-pointer inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800">
+                  <Upload className="h-4 w-4" /> Upload Shop Logo
+                  <input type="file" accept="image/*" className="hidden" onChange={handleHubLogoUpload} />
+                </label>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Shop Name</label>
+                  <input
+                    required
+                    value={settingsForm.name}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, name: e.target.value })}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">City / Area</label>
+                  <input
+                    value={settingsForm.cityArea}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, cityArea: e.target.value })}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold mb-1">QR Poster Tagline</label>
+                  <input
+                    value={settingsForm.posterText}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, posterText: e.target.value })
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Max File (MB)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={500}
+                    value={settingsForm.maxFileSizeMb}
+                    onChange={(e) =>
+                      setSettingsForm({
+                        ...settingsForm,
+                        maxFileSizeMb: Number(e.target.value) || 50,
+                      })
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold mb-2">
+                  Paper Sizes (A4 &amp; Passport Size shown first)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {PAPER_SIZE_PRESETS.map((sz) => {
+                    const active = settingsForm.paperSizes.includes(sz);
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => toggleHubPaperSize(sz)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-semibold border transition ${
+                          active
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
+                <p className="text-xs font-bold mb-2">Change Password (Optional)</p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input
+                    type="password"
+                    placeholder="Current password"
+                    value={settingsForm.currentPassword}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, currentPassword: e.target.value })
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
+                  />
+                  <input
+                    type="password"
+                    placeholder="New password (min 6 chars)"
+                    value={settingsForm.newPassword}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, newPassword: e.target.value })
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={hubSaving}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-60"
+              >
+                <Save className="h-4 w-4" /> {hubSaving ? 'Saving...' : 'Save Settings'}
+              </button>
+            </form>
+          )}
+
+          {hubTab === 'poster' && (
+            <div className="space-y-4">
+              <div className="no-print flex items-center justify-between">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Plain Black &amp; White QR code for reliable camera scanning
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!qrData) return;
+                    const w = window.open('', '_blank', 'width=800,height=900');
+                    if (!w) {
+                      setHubErr('Popups are blocked! Allow popups to print the A4 poster.');
+                      return;
+                    }
+                    w.document.write(`
+                      <html><head><title>Printdock QR Poster — ${shop.name}</title></head>
+                      <body style="font-family:system-ui,sans-serif;padding:36px;text-align:center;color:#0f172a;">
+                        <div style="max-width:560px;margin:0 auto;border:4px solid #0f172a;border-radius:24px;padding:36px;">
+                          <p style="font-size:12px;font-weight:800;letter-spacing:2px;color:#1d4ed8;margin:0;">PRINTDOCK INSTANT PRINT QUEUE</p>
+                          <h1 style="font-size:32px;font-weight:900;margin:8px 0 4px;">${shop.name}</h1>
+                          ${shop.cityArea ? `<p style="font-size:14px;color:#475569;margin:0 0 20px;">${shop.cityArea}</p>` : ''}
+                          <img src="${qrData.qrDataUrl}" alt="Shop QR" style="width:280px;height:280px;border:2px solid #0f172a;padding:8px;background:#fff;margin:16px auto;display:block;" />
+                          <p style="font-size:18px;font-weight:700;margin:16px 0;">${settingsForm.posterText}</p>
+                          <div style="background:#f1f5f9;border-radius:16px;padding:16px;text-align:left;font-size:14px;line-height:1.6;">
+                            <strong>How to Print:</strong><br/>
+                            1. Open your phone camera &amp; scan the QR code above.<br/>
+                            2. Select your PDF, Photo, Word/Excel file, or 2-in-1 ID Card.<br/>
+                            3. Tap Send — your files auto-delete 30 minutes after printing!
+                          </div>
+                          <p style="margin-top:16px;font-size:12px;font-family:monospace;color:#64748b;">${qrData.shopUrl}</p>
+                        </div>
+                        <script>window.onload=function(){window.print();}</script>
+                      </body></html>
+                    `);
+                    w.document.close();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
+                >
+                  <Printer className="h-4 w-4" /> Print A4 Poster
+                </button>
+              </div>
+
+              <div className="print-only-poster mx-auto max-w-md rounded-2xl border-2 border-slate-900 bg-white p-6 text-center text-slate-900">
+                <p className="text-[10px] font-extrabold uppercase tracking-widest text-blue-700">
+                  PRINTDOCK INSTANT PRINT QUEUE
+                </p>
+                <h3 className="mt-1 text-2xl font-black">{shop.name}</h3>
+                {shop.cityArea && <p className="text-xs text-slate-600">{shop.cityArea}</p>}
+                <div className="my-4 flex justify-center">
+                  {qrData ? (
+                    <img
+                      src={qrData.qrDataUrl}
+                      alt="Shop QR Code"
+                      className="h-56 w-56 border border-slate-900 p-1.5 bg-white"
+                    />
+                  ) : (
+                    <div className="h-56 w-56 bg-slate-100 flex items-center justify-center text-xs">
+                      Loading QR...
+                    </div>
+                  )}
+                </div>
+                <p className="text-sm font-bold">{settingsForm.posterText}</p>
+                <p className="mt-2 text-[11px] font-mono text-slate-500">
+                  {qrData?.shopUrl || customerUrl}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
       </dialog>
     </div>
   );

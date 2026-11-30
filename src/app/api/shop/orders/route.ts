@@ -43,9 +43,16 @@ export async function GET() {
       take: 40,
     }),
     prisma.announcement.findMany({
-      where: { isActive: true },
+      where: {
+        isActive: true,
+        startsAt: { lte: new Date() },
+        AND: [
+          { OR: [{ targetShopId: null }, { targetShopId: shop.id }] },
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        ],
+      },
       orderBy: { createdAt: 'desc' },
-      take: 5,
+      take: 10,
     }),
   ]);
 

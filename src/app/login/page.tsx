@@ -42,6 +42,13 @@ export default function LoginPage() {
         }
         return;
       }
+      try {
+        Object.keys(sessionStorage)
+          .filter((k) => k.startsWith('printdock_ann_'))
+          .forEach((k) => sessionStorage.removeItem(k));
+      } catch {
+        // ignore
+      }
       router.push('/dashboard');
       router.refresh();
     } catch {

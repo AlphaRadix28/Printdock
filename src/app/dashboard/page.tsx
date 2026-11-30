@@ -50,6 +50,7 @@ export default async function DashboardPage() {
         name: shop.name,
         slug: shop.slug || '',
         cityArea: shop.cityArea,
+        logoPath: shop.logoPath,
         isPaused: shop.isPaused,
       }}
     />
