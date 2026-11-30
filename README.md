@@ -61,7 +61,7 @@ Printdock solves the everyday bottleneck at local copy shops. Instead of having 
    ```bash
    cp .env.example .env
    ```
-   *(Update `.env` with your desired port and session secret values)*
+   
 
 4. **Initialize database:**
    ```bash
