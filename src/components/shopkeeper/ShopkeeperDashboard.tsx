@@ -1,0 +1,1229 @@
+'use client';
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  BarChart3,
+  Bell,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  CreditCard,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  GripVertical,
+  Image as ImageIcon,
+  LogOut,
+  Maximize2,
+  Megaphone,
+  PauseCircle,
+  PlayCircle,
+  Printer,
+  QrCode,
+  Settings,
+  Wifi,
+  WifiOff,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { PrintdockLogo } from '@/components/PrintdockLogo';
+import { DarkModeToggle } from '@/components/shopkeeper/DarkModeToggle';
+import { PRESET_REJECT_REASONS } from '@/lib/shared-constants';
+import { formatAgo, formatBytes } from '@/lib/time';
+
+interface OrderFileDto {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  pageCount: number;
+  copies: number;
+  printMode: string;
+  duplex: boolean;
+  pageRange: string | null;
+  paperSize: string;
+  fileRole: string;
+  status: string;
+  rejectReason: string | null;
+  printedAt: string | null;
+  isDeleted: boolean;
+  hasThumbnail: boolean;
+}
+
+interface OrderDto {
+  id: string;
+  orderNumber: number;
+  queuePosition: number;
+  customerName: string | null;
+  note: string | null;
+  orderType: string;
+  status: string;
+  rejectReason: string | null;
+  isRead: boolean;
+  totalBytes: number;
+  totalPages: number;
+  bwPages: number;
+  colorPages: number;
+  idCardType: string | null;
+  idCardLayout: string | null;
+  idCardCopies: number;
+  idCardPrintMode: string;
+  hasMergedIdPdf: boolean;
+  filesDeleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+  files: OrderFileDto[];
+}
+
+interface AnnouncementDto {
+  id: number;
+  title: string;
+  message: string;
+}
+
+interface SummaryRow {
+  dateIst: string;
+  totalOrders: number;
+  completedOrders: number;
+  rejectedOrders: number;
+  pendingOrders: number;
+  bwPages: number;
+  colorPages: number;
+  totalFiles: number;
+  totalBytes: number;
+  busiestHour: string;
+}
+
+interface ShopProfile {
+  id: number;
+  name: string;
+  slug: string;
+  cityArea: string;
+  isPaused: boolean;
+}
+
+function playDingSound() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.25, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.6);
+  } catch {
+    // ignore autoplay restriction
+  }
+}
+
+export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile }) {
+  const router = useRouter();
+  const [shop, setShop] = useState(initialShop);
+  const [activeOrders, setActiveOrders] = useState<OrderDto[]>([]);
+  const [completedOrders, setCompletedOrders] = useState<OrderDto[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [announcements, setAnnouncements] = useState<AnnouncementDto[]>([]);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [completedExpanded, setCompletedExpanded] = useState(false);
+
+  const [connected, setConnected] = useState(true);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>('default');
+  const [toastOrder, setToastOrder] = useState<OrderDto | null>(null);
+
+  // Modals (native <dialog>)
+  const summaryDialogRef = useRef<HTMLDialogElement>(null);
+  const previewDialogRef = useRef<HTMLDialogElement>(null);
+  const rejectDialogRef = useRef<HTMLDialogElement>(null);
+
+  const [summaryData, setSummaryData] = useState<{ today: SummaryRow; history: SummaryRow[] } | null>(
+    null
+  );
+  const [previewFile, setPreviewFile] = useState<OrderFileDto | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<{
+    orderId: string;
+    fileId?: string;
+    label: string;
+  } | null>(null);
+  const [rejectReason, setRejectReason] = useState<string>(PRESET_REJECT_REASONS[0]);
+  const [customReason, setCustomReason] = useState('');
+
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
+  const firstFetchDoneRef = useRef(false);
+
+  // Safari <dialog closedby="any"> fallback helper
+  const attachLightDismiss = useCallback((dialog: HTMLDialogElement | null) => {
+    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+    let pressedOutside = false;
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) dialog.close();
+    };
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+  }, []);
+
+  useEffect(() => {
+    attachLightDismiss(summaryDialogRef.current);
+    attachLightDismiss(previewDialogRef.current);
+    attachLightDismiss(rejectDialogRef.current);
+  }, [attachLightDismiss]);
+
+  useEffect(() => {
+    if (typeof Notification === 'undefined') {
+      setNotifPerm('unsupported');
+    } else {
+      setNotifPerm(Notification.permission);
+    }
+  }, []);
+
+  const fetchOrders = useCallback(async () => {
+    try {
+      const res = await fetch('/api/shop/orders', { cache: 'no-store' });
+      if (res.status === 401 || res.status === 403) {
+        router.push('/login');
+        return;
+      }
+      if (!res.ok) throw new Error('Fetch failed');
+      const data = await res.json();
+      setConnected(true);
+
+      const incomingActive: OrderDto[] = data.activeOrders || [];
+      setActiveOrders(incomingActive);
+      setCompletedOrders(data.completedOrders || []);
+      setUnreadCount(data.unreadCount || 0);
+      setAnnouncements(data.announcements || []);
+      setShop((prev) => ({ ...prev, isPaused: Boolean(data.isPaused) }));
+
+      // Detect brand new orders for ding + browser push + toast
+      if (firstFetchDoneRef.current) {
+        for (const o of incomingActive) {
+          if (!knownOrderIdsRef.current.has(o.id)) {
+            playDingSound();
+            setToastOrder(o);
+            setTimeout(() => setToastOrder((cur) => (cur?.id === o.id ? null : cur)), 6000);
+
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              new Notification(`New Print Order #${o.orderNumber}`, {
+                body: `${o.customerName || 'Customer'} • ${o.files.length} file(s)`,
+              });
+            }
+          }
+        }
+      }
+
+      knownOrderIdsRef.current = new Set(incomingActive.map((o) => o.id));
+      firstFetchDoneRef.current = true;
+    } catch {
+      setConnected(false);
+    }
+  }, [router]);
+
+  useEffect(() => {
+    void fetchOrders();
+    const timer = setInterval(() => void fetchOrders(), 3000);
+    return () => clearInterval(timer);
+  }, [fetchOrders]);
+
+  // Update browser tab title with unread count
+  useEffect(() => {
+    document.title = unreadCount > 0 ? `(${unreadCount}) Printdock — ${shop.name}` : `Printdock — ${shop.name}`;
+  }, [unreadCount, shop.name]);
+
+  async function requestNotificationPermission() {
+    playDingSound();
+    if (typeof Notification !== 'undefined') {
+      const perm = await Notification.requestPermission();
+      setNotifPerm(perm);
+    }
+  }
+
+  async function togglePause() {
+    const next = !shop.isPaused;
+    setShop((prev) => ({ ...prev, isPaused: next }));
+    await fetch('/api/shop/me', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isPaused: next }),
+    });
+  }
+
+  async function openOrder(order: OrderDto) {
+    setSelectedOrderId(order.id);
+    if (!order.isRead || order.status === 'new') {
+      await fetch(`/api/shop/orders/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'open' }),
+      });
+      void fetchOrders();
+    }
+  }
+
+  async function markOrderDone(orderId: string) {
+    await fetch(`/api/shop/orders/${orderId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'mark_done' }),
+    });
+    if (selectedOrderId === orderId) setSelectedOrderId(null);
+    void fetchOrders();
+  }
+
+  function openRejectModal(orderId: string, label: string, fileId?: string) {
+    setRejectTarget({ orderId, fileId, label });
+    setRejectReason(PRESET_REJECT_REASONS[0]);
+    setCustomReason('');
+    rejectDialogRef.current?.showModal();
+  }
+
+  async function confirmReject(e: React.FormEvent) {
+    e.preventDefault();
+    if (!rejectTarget) return;
+    const finalReason = customReason.trim() || rejectReason;
+
+    await fetch(`/api/shop/orders/${rejectTarget.orderId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: rejectTarget.fileId ? 'reject_file' : 'reject_order',
+        fileId: rejectTarget.fileId,
+        reason: finalReason,
+      }),
+    });
+
+    rejectDialogRef.current?.close();
+    if (!rejectTarget.fileId && selectedOrderId === rejectTarget.orderId) {
+      setSelectedOrderId(null);
+    }
+    void fetchOrders();
+  }
+
+  function printUrlInNewTab(url: string) {
+    const win = window.open(url, '_blank');
+    if (win) {
+      win.addEventListener('load', () => {
+        setTimeout(() => {
+          try {
+            win.focus();
+            win.print();
+          } catch {
+            // user can still press Ctrl+P in new tab
+          }
+        }, 400);
+      });
+    }
+  }
+
+  async function handlePrintFile(orderId: string, file: OrderFileDto) {
+    printUrlInNewTab(`/api/files/${file.id}?mode=print`);
+    await fetch(`/api/shop/orders/${orderId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'mark_file_printed', fileId: file.id }),
+    });
+    void fetchOrders();
+  }
+
+  async function handlePrintMergedIdCard(order: OrderDto) {
+    printUrlInNewTab(`/api/files/${order.id}?mode=idcard`);
+    for (const f of order.files) {
+      if (f.status !== 'printed') {
+        await fetch(`/api/shop/orders/${order.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'mark_file_printed', fileId: f.id }),
+        });
+      }
+    }
+    void fetchOrders();
+  }
+
+  async function handleDropReorder(targetId: string) {
+    if (!draggedId || draggedId === targetId) return;
+    const list = [...activeOrders];
+    const fromIdx = list.findIndex((o) => o.id === draggedId);
+    const toIdx = list.findIndex((o) => o.id === targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    setActiveOrders(list);
+    setDraggedId(null);
+
+    await fetch('/api/shop/orders/reorder', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderedIds: list.map((o) => o.id) }),
+    });
+  }
+
+  async function openSummaryModal() {
+    summaryDialogRef.current?.showModal();
+    const res = await fetch('/api/shop/summary', { cache: 'no-store' });
+    if (res.ok) {
+      setSummaryData(await res.json());
+    }
+  }
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    router.push('/login');
+  }
+
+  const allOrders = [...activeOrders, ...completedOrders];
+  const selectedOrder = allOrders.find((o) => o.id === selectedOrderId) || null;
+
+  const customerUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/shop/${shop.slug}` : `/shop/${shop.slug}`;
+
+  return (
+    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Corner Toast Notification */}
+      {toastOrder && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-2xl bg-blue-600 px-4 py-3 text-white shadow-2xl ring-1 ring-blue-400"
+        >
+          <Bell className="h-5 w-5 animate-bounce" />
+          <div className="text-sm">
+            <p className="font-bold">New Order #{toastOrder.orderNumber}</p>
+            <p className="text-xs text-blue-100">
+              {toastOrder.customerName || 'Walk-in Customer'} • {toastOrder.files.length} file(s)
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void openOrder(toastOrder);
+              setToastOrder(null);
+            }}
+            className="rounded-lg bg-white px-2.5 py-1 text-xs font-bold text-blue-700"
+          >
+            Open
+          </button>
+        </div>
+      )}
+
+      {/* Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Link href="/dashboard">
+              <PrintdockLogo size={32} />
+            </Link>
+            <div className="hidden sm:block border-l border-slate-200 dark:border-slate-700 pl-3">
+              <p className="text-sm font-bold leading-tight">{shop.name}</p>
+              <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span
+                  className={`inline-flex items-center gap-1 font-semibold ${
+                    connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600'
+                  }`}
+                >
+                  {connected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                  {connected ? 'Online • Connected' : 'Reconnecting...'}
+                </span>
+                <span>•</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(customerUrl);
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1 hover:text-blue-600"
+                >
+                  <Copy className="h-3 w-3" />
+                  {copiedLink ? 'Copied URL!' : `/shop/${shop.slug}`}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={requestNotificationPermission}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 dark:bg-amber-900/40 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-200"
+              >
+                <Bell className="h-3.5 w-3.5" /> Enable Sound &amp; Alerts
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={togglePause}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                shop.isPaused
+                  ? 'bg-red-600 text-white hover:bg-red-700'
+                  : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {shop.isPaused ? (
+                <>
+                  <PlayCircle className="h-4 w-4" /> Resume Orders
+                </>
+              ) : (
+                <>
+                  <PauseCircle className="h-4 w-4" /> Pause Orders
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={openSummaryModal}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700"
+            >
+              <BarChart3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <span className="hidden md:inline">Daily Summary</span>
+            </button>
+
+            <Link
+              href="/settings#poster"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700"
+            >
+              <QrCode className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <span className="hidden md:inline">QR Poster</span>
+            </Link>
+
+            <Link
+              href="/settings"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700"
+            >
+              <Settings className="h-4 w-4" />
+              <span className="hidden lg:inline">Settings</span>
+            </Link>
+
+            <DarkModeToggle />
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Log out"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 text-slate-600 dark:text-slate-300 hover:text-red-600"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Admin Announcements */}
+      {announcements.length > 0 && (
+        <div className="bg-blue-50 dark:bg-blue-950/60 border-b border-blue-200 dark:border-blue-900 px-4 py-2">
+          <div className="mx-auto flex max-w-[1600px] items-center gap-2 text-xs text-blue-900 dark:text-blue-100">
+            <Megaphone className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span className="font-bold">{announcements[0].title}:</span>
+            <span>{announcements[0].message}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Main Split-Screen Workspace */}
+      <main className="mx-auto flex w-full max-w-[1600px] flex-1 gap-4 p-4">
+        {/* LEFT PANE: Queue (Full width when no order selected, shrinks to 1/4 on left when popup open!) */}
+        <section
+          className={`flex flex-col gap-4 transition-all ${
+            selectedOrder
+              ? 'hidden lg:flex lg:w-1/4 shrink-0'
+              : 'w-full'
+          }`}
+        >
+          {/* Unread / Active Queue Header */}
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-bold">Live Print Queue</h1>
+              <span className="rounded-full bg-blue-600 px-2.5 py-0.5 text-xs font-bold text-white">
+                Unread: {unreadCount}
+              </span>
+              <span className="rounded-full bg-slate-200 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Active: {activeOrders.length}
+              </span>
+            </div>
+            {!selectedOrder && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 hidden sm:block">
+                Drag cards to reorder priority • Click any order to view &amp; print
+              </p>
+            )}
+          </div>
+
+          {/* Active Orders List */}
+          {activeOrders.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-10 text-center">
+              <Printer className="mx-auto h-10 w-10 text-slate-400" />
+              <p className="mt-3 text-base font-semibold">Queue is Empty</p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Waiting for customers to scan your QR at <code>/shop/{shop.slug}</code>
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {activeOrders.map((order, idx) => {
+                const isSelected = selectedOrderId === order.id;
+                const hasPdf = order.files.some((f) => f.mimeType.includes('pdf'));
+                const hasImg = order.files.some((f) => f.mimeType.startsWith('image/'));
+                const hasOffice = order.files.some((f) => f.mimeType.includes('officedocument'));
+
+                return (
+                  <div
+                    key={order.id}
+                    draggable
+                    onDragStart={() => setDraggedId(order.id)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => handleDropReorder(order.id)}
+                    onClick={() => openOrder(order)}
+                    className={`group cursor-pointer rounded-2xl border p-3.5 shadow-sm transition ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/50 ring-2 ring-blue-600/30'
+                        : !order.isRead
+                        ? 'border-blue-300 dark:border-blue-800 bg-white dark:bg-slate-900 hover:border-blue-500'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-400'
+                    }`}
+                  >
+                    {selectedOrder ? (
+                      /* Compact 1/4 Left Sidebar Card */
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            {!order.isRead && (
+                              <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" />
+                            )}
+                            <span className="font-bold text-sm text-blue-700 dark:text-blue-400">
+                              #{order.orderNumber}
+                            </span>
+                            <span className="truncate text-sm font-semibold">
+                              {order.customerName || 'Customer'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {order.files.length} file(s) • {formatAgo(order.createdAt)}
+                          </p>
+                        </div>
+                        <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-1 text-[10px] font-semibold">
+                          #{idx + 1}
+                        </span>
+                      </div>
+                    ) : (
+                      /* Full Queue Card */
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <div
+                            title="Drag to reorder"
+                            className="mt-1 cursor-grab text-slate-400 hover:text-slate-600"
+                          >
+                            <GripVertical className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-lg bg-blue-600 px-2.5 py-0.5 text-xs font-extrabold text-white">
+                                #{order.orderNumber}
+                              </span>
+                              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                                ({formatAgo(order.createdAt)})
+                              </span>
+                              {!order.isRead && (
+                                <span className="rounded-full bg-blue-100 dark:bg-blue-900 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300">
+                                  NEW
+                                </span>
+                              )}
+                              {order.orderType === 'id_card' && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 dark:bg-indigo-900/50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                                  <CreditCard className="h-3 w-3" /> ID Card 2-in-1
+                                </span>
+                              )}
+                            </div>
+
+                            <p className="mt-1.5 text-base font-bold">
+                              {order.customerName || 'Walk-in Customer'}
+                            </p>
+
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                              <span className="font-semibold">
+                                {order.files.length} file{order.files.length > 1 ? 's' : ''}
+                              </span>
+                              <span>•</span>
+                              <span>{formatBytes(order.totalBytes)}</span>
+                              <span>•</span>
+                              <span className="inline-flex items-center gap-1">
+                                {hasPdf && <FileText className="h-3.5 w-3.5 text-red-500" />}
+                                {hasImg && <ImageIcon className="h-3.5 w-3.5 text-blue-500" />}
+                                {hasOffice && (
+                                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+                                )}
+                              </span>
+                              {order.files.slice(0, 2).map((f) => (
+                                <span
+                                  key={f.id}
+                                  className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px]"
+                                >
+                                  {f.printMode.toUpperCase()} ×{f.copies}
+                                </span>
+                              ))}
+                              {order.files.length > 2 && (
+                                <span className="text-[11px]">+{order.files.length - 2} more</span>
+                              )}
+                            </div>
+
+                            {order.note && (
+                              <p className="mt-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1 text-xs text-amber-800 dark:text-amber-200">
+                                Note: {order.note}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          className="flex items-center gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openOrder(order)}
+                            className="rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700"
+                          >
+                            View &amp; Print
+                          </button>
+                          <button
+                            type="button"
+                            title="Mark whole order Done"
+                            aria-label={`Mark Order #${order.orderNumber} Done`}
+                            onClick={() => markOrderDone(order.id)}
+                            className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 p-2 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100"
+                          >
+                            <Check className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Collapsible / Compressible Completed Tab Below */}
+          <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setCompletedExpanded((v) => !v)}
+              className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60"
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <span className="text-sm font-bold">
+                  Completed &amp; Rejected ({completedOrders.length})
+                </span>
+              </div>
+              {completedExpanded ? (
+                <ChevronUp className="h-4 w-4 text-slate-500" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-slate-500" />
+              )}
+            </button>
+
+            {completedExpanded && (
+              <div className="border-t border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
+                {completedOrders.length === 0 ? (
+                  <p className="p-4 text-xs text-slate-500 text-center">No completed orders yet.</p>
+                ) : (
+                  completedOrders.map((order) => (
+                    <div
+                      key={order.id}
+                      onClick={() => openOrder(order)}
+                      className="cursor-pointer flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {/* Keep thumbnails visible even after source files deleted */}
+                        <div className="flex -space-x-2 shrink-0">
+                          {order.files.slice(0, 3).map((f) =>
+                            f.hasThumbnail ? (
+                              <img
+                                key={f.id}
+                                src={`/api/files/${f.id}?mode=thumb`}
+                                alt={f.originalName}
+                                className="h-9 w-9 rounded-lg object-cover ring-2 ring-white dark:ring-slate-900"
+                              />
+                            ) : (
+                              <div
+                                key={f.id}
+                                className="h-9 w-9 rounded-lg bg-slate-200 dark:bg-slate-800 flex items-center justify-center ring-2 ring-white dark:ring-slate-900"
+                              >
+                                <FileText className="h-4 w-4 text-slate-500" />
+                              </div>
+                            )
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold">
+                            #{order.orderNumber} • {order.customerName || 'Customer'}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {order.status.toUpperCase()} •{' '}
+                            {order.filesDeleted ? 'Files auto-deleted' : 'Auto-deletes in 30m'}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          order.status === 'done'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
+                        }`}
+                      >
+                        {order.status}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* RIGHT PANE (3/4): Order Popup */}
+        {selectedOrder && (
+          <section className="w-full lg:w-3/4 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg flex flex-col overflow-hidden">
+            {/* Popup Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-4 bg-slate-50/70 dark:bg-slate-900">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-lg bg-blue-600 px-2.5 py-0.5 text-sm font-extrabold text-white">
+                    Order #{selectedOrder.orderNumber}
+                  </span>
+                  <h2 className="text-lg font-bold">
+                    {selectedOrder.customerName || 'Walk-in Customer'}
+                  </h2>
+                  <span className="rounded-full bg-slate-200 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-semibold">
+                    {selectedOrder.status.toUpperCase()}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {selectedOrder.files.length} file(s) • {formatBytes(selectedOrder.totalBytes)} •{' '}
+                  {formatAgo(selectedOrder.createdAt)}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!['done', 'rejected', 'cancelled'].includes(selectedOrder.status) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => markOrderDone(selectedOrder.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                    >
+                      <CheckCircle2 className="h-4 w-4" /> Mark Order Done
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openRejectModal(selectedOrder.id, `Order #${selectedOrder.orderNumber}`)
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs font-bold text-red-700 dark:text-red-400 hover:bg-red-100"
+                    >
+                      <XCircle className="h-4 w-4" /> Reject Order
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrderId(null)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" /> Full Dashboard
+                </button>
+              </div>
+            </div>
+
+            {/* Popup Body */}
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              {selectedOrder.note && (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 p-3.5 text-sm text-amber-900 dark:text-amber-200 ring-1 ring-amber-200 dark:ring-amber-900">
+                  <strong>Customer Note:</strong> {selectedOrder.note}
+                </div>
+              )}
+
+              {selectedOrder.filesDeleted && (
+                <div className="rounded-xl bg-slate-100 dark:bg-slate-800 p-3.5 text-xs text-slate-600 dark:text-slate-300">
+                  Original files were automatically wiped after the 30-minute privacy timer.
+                  Thumbnails remain for reference.
+                </div>
+              )}
+
+              {/* ID Card Merged Print Banner */}
+              {selectedOrder.orderType === 'id_card' && selectedOrder.hasMergedIdPdf && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 p-4 text-white">
+                  <div>
+                    <p className="font-bold text-sm">
+                      2-in-1 A4 ID Card Sheet Ready ({selectedOrder.idCardType?.toUpperCase()} •{' '}
+                      {selectedOrder.idCardLayout === 'side_by_side' ? 'Side-by-Side' : 'Stacked'})
+                    </p>
+                    <p className="text-xs text-blue-100">
+                      {selectedOrder.idCardCopies} copy/copies •{' '}
+                      {selectedOrder.idCardPrintMode.toUpperCase()} • Dashed cut guides included
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handlePrintMergedIdCard(selectedOrder)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-extrabold text-blue-700 shadow hover:bg-blue-50"
+                  >
+                    <Printer className="h-4 w-4" /> Print 2-in-1 A4 Sheet
+                  </button>
+                </div>
+              )}
+
+              {/* Files Grid */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                {selectedOrder.files.map((file) => {
+                  const filesGone = file.isDeleted || selectedOrder.filesDeleted;
+                  return (
+                    <div
+                      key={file.id}
+                      className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 ${
+                        file.status === 'rejected'
+                          ? 'border-red-200 dark:border-red-900 bg-red-50/40 dark:bg-red-950/20 opacity-75'
+                          : file.status === 'printed'
+                          ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/30 dark:bg-emerald-950/20'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        {/* Clickable Thumbnail */}
+                        <button
+                          type="button"
+                          disabled={filesGone}
+                          onClick={() => {
+                            setPreviewFile(file);
+                            previewDialogRef.current?.showModal();
+                          }}
+                          title={filesGone ? 'File deleted' : 'Click to preview full size'}
+                          className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center hover:ring-2 hover:ring-blue-500 disabled:cursor-default"
+                        >
+                          {file.hasThumbnail ? (
+                            <img
+                              src={`/api/files/${file.id}?mode=thumb`}
+                              alt={file.originalName}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <FileText className="h-8 w-8 text-blue-600" />
+                          )}
+                        </button>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-bold">{file.originalName}</p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {formatBytes(file.sizeBytes)} •{' '}
+                            <strong>
+                              {file.pageCount} page{file.pageCount > 1 ? 's' : ''}
+                            </strong>
+                          </p>
+
+                          <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                            <span className="rounded-md bg-blue-100 dark:bg-blue-900/60 px-2 py-0.5 text-blue-800 dark:text-blue-200">
+                              {file.printMode.toUpperCase()}
+                            </span>
+                            <span className="rounded-md bg-slate-200 dark:bg-slate-700 px-2 py-0.5">
+                              {file.copies} {file.copies > 1 ? 'Copies' : 'Copy'}
+                            </span>
+                            <span className="rounded-md bg-slate-200 dark:bg-slate-700 px-2 py-0.5">
+                              {file.paperSize}
+                            </span>
+                            {file.duplex && (
+                              <span className="rounded-md bg-purple-100 dark:bg-purple-900/50 px-2 py-0.5 text-purple-800 dark:text-purple-200">
+                                Both Sides
+                              </span>
+                            )}
+                            {file.pageRange && (
+                              <span className="rounded-md bg-amber-100 dark:bg-amber-900/50 px-2 py-0.5 text-amber-800 dark:text-amber-200">
+                                Pages: {file.pageRange}
+                              </span>
+                            )}
+                          </div>
+
+                          {file.status === 'printed' && (
+                            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-900 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                              <Check className="h-3 w-3" /> Printed
+                            </span>
+                          )}
+                          {file.status === 'rejected' && (
+                            <p className="mt-1.5 text-xs font-semibold text-red-600">
+                              Rejected: {file.rejectReason}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* File Action Buttons */}
+                      {!filesGone && file.status !== 'rejected' && (
+                        <div className="flex items-center gap-2 border-t border-slate-200 dark:border-slate-700/70 pt-3">
+                          <button
+                            type="button"
+                            onClick={() => handlePrintFile(selectedOrder.id, file)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2 px-3 text-xs font-bold text-white hover:bg-blue-700"
+                          >
+                            <Printer className="h-4 w-4" /> Print
+                          </button>
+                          <a
+                            href={`/api/files/${file.id}?mode=download`}
+                            title="Download original file for editing"
+                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </a>
+                          <button
+                            type="button"
+                            title="Reject / Skip this file"
+                            aria-label={`Reject ${file.originalName}`}
+                            onClick={() =>
+                              openRejectModal(selectedOrder.id, file.originalName, file.id)
+                            }
+                            className="inline-flex items-center justify-center rounded-xl border border-red-200 dark:border-red-900 bg-white dark:bg-slate-800 p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Native <dialog> 1: Full-Size File Preview Modal */}
+      <dialog
+        ref={previewDialogRef}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        aria-labelledby="preview-title"
+        className="w-[95vw] max-w-4xl rounded-3xl bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
+          <h1 id="preview-title" className="truncate text-base font-bold">
+            {previewFile?.originalName || 'File Preview'}
+          </h1>
+          <div className="flex items-center gap-2">
+            {previewFile && selectedOrder && (
+              <button
+                type="button"
+                onClick={() => handlePrintFile(selectedOrder.id, previewFile)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-bold text-white"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => previewDialogRef.current?.close()}
+              className="rounded-lg p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+              aria-label="Close preview"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+        <div className="p-4 bg-slate-100 dark:bg-slate-950 flex items-center justify-center min-h-[60vh] max-h-[78vh] overflow-auto">
+          {previewFile && (
+            previewFile.mimeType.startsWith('image/') ? (
+              <img
+                src={`/api/files/${previewFile.id}?mode=preview`}
+                alt={previewFile.originalName}
+                className="max-h-[72vh] rounded-lg object-contain"
+              />
+            ) : (
+              <iframe
+                src={`/api/files/${previewFile.id}?mode=print`}
+                title={previewFile.originalName}
+                className="h-[72vh] w-full rounded-xl bg-white"
+              />
+            )
+          )}
+        </div>
+      </dialog>
+
+      {/* Native <dialog> 2: Reject Order / File Modal */}
+      <dialog
+        ref={rejectDialogRef}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        aria-labelledby="reject-title"
+        className="w-[92vw] max-w-md rounded-3xl bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-2xl"
+      >
+        <form onSubmit={confirmReject} className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h1 id="reject-title" className="text-lg font-bold">
+              Reject {rejectTarget?.label}
+            </h1>
+            <button
+              type="button"
+              onClick={() => rejectDialogRef.current?.close()}
+              className="rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1.5">
+              Preset Reason
+            </label>
+            <select
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
+            >
+              {PRESET_REJECT_REASONS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1.5">
+              Or Custom Reason (Optional)
+            </label>
+            <input
+              type="text"
+              value={customReason}
+              onChange={(e) => setCustomReason(e.target.value)}
+              placeholder="Write custom note for customer..."
+              className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => rejectDialogRef.current?.close()}
+              className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700"
+            >
+              Confirm Reject
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      {/* Native <dialog> 3: Daily Summary Modal */}
+      <dialog
+        ref={summaryDialogRef}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        aria-labelledby="summary-title"
+        className="w-[94vw] max-w-2xl rounded-3xl bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+          <h1 id="summary-title" className="text-lg font-bold flex items-center gap-2">
+            <BarChart3 className="h-5 w-5 text-blue-600" /> Daily Summary (Resets 12:00 AM IST)
+          </h1>
+          <button
+            type="button"
+            onClick={() => summaryDialogRef.current?.close()}
+            className="rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {!summaryData ? (
+          <p className="py-10 text-center text-sm text-slate-500">Loading summary...</p>
+        ) : (
+          <div className="mt-4 space-y-5">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-2xl bg-blue-50 dark:bg-blue-950/40 p-3.5">
+                <p className="text-xs text-slate-600 dark:text-slate-400">Today Orders</p>
+                <p className="text-2xl font-extrabold text-blue-700 dark:text-blue-400">
+                  {summaryData.today.totalOrders}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  ✓ {summaryData.today.completedOrders} • ✕ {summaryData.today.rejectedOrders} • ⏳{' '}
+                  {summaryData.today.pendingOrders}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-100 dark:bg-slate-800 p-3.5">
+                <p className="text-xs text-slate-600 dark:text-slate-400">B&amp;W Pages</p>
+                <p className="text-2xl font-extrabold">{summaryData.today.bwPages}</p>
+              </div>
+              <div className="rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 p-3.5">
+                <p className="text-xs text-slate-600 dark:text-slate-400">Color Pages</p>
+                <p className="text-2xl font-extrabold text-indigo-700 dark:text-indigo-400">
+                  {summaryData.today.colorPages}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 p-3.5">
+                <p className="text-xs text-slate-600 dark:text-slate-400">Busiest Hour</p>
+                <p className="text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-1">
+                  {summaryData.today.busiestHour}
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                7-Day History
+              </h2>
+              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800">
+                    <tr>
+                      <th className="p-2.5">Date</th>
+                      <th className="p-2.5">Orders</th>
+                      <th className="p-2.5">Done / Rej</th>
+                      <th className="p-2.5">B&amp;W / Color</th>
+                      <th className="p-2.5">Busiest Hour</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {summaryData.history.map((row) => (
+                      <tr key={row.dateIst}>
+                        <td className="p-2.5 font-semibold">{row.dateIst}</td>
+                        <td className="p-2.5">{row.totalOrders}</td>
+                        <td className="p-2.5">
+                          {row.completedOrders} / {row.rejectedOrders}
+                        </td>
+                        <td className="p-2.5">
+                          {row.bwPages} / {row.colorPages}
+                        </td>
+                        <td className="p-2.5">{row.busiestHour}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </dialog>
+    </div>
+  );
+}

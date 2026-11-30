@@ -1,0 +1,153 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Shop {
+  id                Int            @id @default(autoincrement())
+  name              String
+  cityArea          String         @default("")
+  slug              String?        @unique
+  ownerName         String
+  phone             String
+  email             String         @unique
+  passwordHash      String
+  estDailyOrders    String         @default("")
+  status            String         @default("PENDING") // PENDING | ACTIVE | DISABLED
+  isPaused          Boolean        @default(false)
+  logoPath          String?
+  posterText        String         @default("Scan QR to Print Instantly — Fast, Private & Queue-Ready")
+  maxFileSizeMb     Int?
+  maxOrderSizeMb    Int?
+  allowedPaperSizes String         @default("[\"A4\",\"Passport Size\",\"A3\",\"A5\",\"Letter\",\"Legal\",\"4x6 Photo\",\"5x7 Photo\",\"Stamp Size\",\"B4\",\"B5\",\"Executive\"]")
+  resetToken        String?
+  resetTokenExpires DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  orders            PrintOrder[]
+  dailySummaries    DailySummary[]
+  trafficMetrics    TrafficMetric[]
+}
+
+model PrintOrder {
+  id              String      @id @default(uuid())
+  shopId          Int
+  shop            Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orderNumber     Int
+  queuePosition   Int
+  trackingToken   String      @unique
+  customerName    String?
+  note            String?
+  orderType       String      @default("standard") // standard | id_card
+  status          String      @default("new") // new | accepted | printing | done | rejected | cancelled
+  rejectReason    String?
+  isRead          Boolean     @default(false)
+  totalBytes      BigInt      @default(0)
+  totalPages      Int         @default(0)
+  bwPages         Int         @default(0)
+  colorPages      Int         @default(0)
+  idCardType      String?
+  idCardLayout    String?
+  idCardCopies    Int         @default(1)
+  idCardPrintMode String      @default("color")
+  idCardMergedPdf String?
+  filesDeleted    Boolean     @default(false)
+  deleteFilesAt   DateTime?
+  openedAt        DateTime?
+  expiresAt       DateTime
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  files           OrderFile[]
+
+  @@index([shopId, status, queuePosition])
+  @@index([deleteFilesAt])
+  @@index([expiresAt])
+}
+
+model OrderFile {
+  id            String     @id @default(uuid())
+  orderId       String
+  order         PrintOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  originalName  String
+  storedName    String
+  printableName String?
+  thumbnailName String?
+  mimeType      String
+  sizeBytes     BigInt
+  pageCount     Int        @default(1)
+  copies        Int        @default(1)
+  printMode     String     @default("bw") // bw | color
+  duplex        Boolean    @default(false)
+  pageRange     String?
+  paperSize     String     @default("A4")
+  fileRole      String     @default("document") // document | id_front | id_back
+  status        String     @default("pending") // pending | printed | rejected
+  rejectReason  String?
+  printedAt     DateTime?
+  isDeleted     Boolean    @default(false)
+  createdAt     DateTime   @default(now())
+
+  @@index([orderId])
+}
+
+model DailySummary {
+  id              Int      @id @default(autoincrement())
+  shopId          Int
+  shop            Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  dateIst         String
+  totalOrders     Int      @default(0)
+  completedOrders Int      @default(0)
+  rejectedOrders  Int      @default(0)
+  pendingOrders   Int      @default(0)
+  bwPages         Int      @default(0)
+  colorPages      Int      @default(0)
+  totalFiles      Int      @default(0)
+  totalBytes      BigInt   @default(0)
+  hourlyCounts    String   @default("{}")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([shopId, dateIst])
+  @@index([dateIst])
+}
+
+model GlobalSetting {
+  id                Int      @id @default(1)
+  defaultMaxFileMb  Int      @default(50)
+  defaultMaxOrderMb Int      @default(1024)
+  adminPhone        String   @default("+91 98765 43210")
+  adminEmail        String   @default("support@printdock.in")
+  updatedAt         DateTime @updatedAt
+}
+
+model Announcement {
+  id        Int      @id @default(autoincrement())
+  title     String
+  message   String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+model AdminLog {
+  id           Int      @id @default(autoincrement())
+  action       String
+  targetShopId Int?
+  details      String
+  createdAt    DateTime @default(now())
+}
+
+model TrafficMetric {
+  id        Int      @id @default(autoincrement())
+  shopId    Int?
+  shop      Shop?    @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  dateIst   String
+  views     Int      @default(0)
+  uploads   Int      @default(0)
+
+  @@unique([shopId, dateIst])
+  @@index([dateIst])
+}

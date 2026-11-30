@@ -1,0 +1,10 @@
+node_modules/
+.next/
+data/
+uploads/
+prisma/*.db
+prisma/*.db-journal
+prisma/*.db-wal
+prisma/*.db-shm
+.env
+.env.local

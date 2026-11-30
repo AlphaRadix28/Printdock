@@ -1,0 +1,11 @@
+node_modules
+.next
+data
+uploads
+.env
+.env.local
+.git
+.gitignore
+.DS_Store
+tsconfig.tsbuildinfo
+npm-debug.log*

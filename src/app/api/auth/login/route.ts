@@ -1,0 +1,77 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { prisma, ensurePrismaWal } from '@/lib/db';
+import { verifyPassword, createShopSessionCookie } from '@/lib/auth';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
+
+const loginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+
+export async function POST(req: Request) {
+  await ensurePrismaWal();
+  const ip = getClientIp(req);
+  if (!checkRateLimit(`login:${ip}`, 20, 10 * 60 * 1000)) {
+    return NextResponse.json({ error: 'Too many login attempts. Please wait a few minutes.' }, { status: 429 });
+  }
+
+  try {
+    const body = await req.json();
+    const parsed = loginSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Please enter a valid email and password.' }, { status: 400 });
+    }
+
+    const shop = await prisma.shop.findUnique({
+      where: { email: parsed.data.email.trim().toLowerCase() },
+    });
+
+    if (!shop) {
+      return NextResponse.json({ error: 'Invalid email or password.' }, { status: 401 });
+    }
+
+    const valid = await verifyPassword(parsed.data.password, shop.passwordHash);
+    if (!valid) {
+      return NextResponse.json({ error: 'Invalid email or password.' }, { status: 401 });
+    }
+
+    const globalSettings = await prisma.globalSetting.findUnique({ where: { id: 1 } });
+    const adminPhone = globalSettings?.adminPhone || process.env.ADMIN_CONTACT_PHONE || '+91 98765 43210';
+    const adminEmail = globalSettings?.adminEmail || process.env.ADMIN_CONTACT_EMAIL || 'support@printdock.in';
+
+    if (shop.status === 'PENDING') {
+      return NextResponse.json(
+        {
+          error: 'Your shop account is awaiting admin approval.',
+          code: 'ACCOUNT_PENDING',
+          adminPhone,
+          adminEmail,
+        },
+        { status: 403 }
+      );
+    }
+
+    if (shop.status === 'DISABLED') {
+      return NextResponse.json(
+        {
+          error: 'Your shop access has been temporarily disabled by Admin.',
+          code: 'ACCOUNT_DISABLED',
+          adminPhone,
+          adminEmail,
+        },
+        { status: 403 }
+      );
+    }
+
+    const res = NextResponse.json({
+      ok: true,
+      shop: { id: shop.id, name: shop.name, slug: shop.slug, email: shop.email },
+    });
+    res.cookies.set(createShopSessionCookie(shop.id));
+    return res;
+  } catch (err) {
+    console.error('Login error:', err);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}

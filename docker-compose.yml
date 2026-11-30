@@ -1,0 +1,17 @@
+services:
+  printdock:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: printdock
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=file:../data/printdock.db
+      - TRACKING_DB_PATH=/app/data/tracking.db
+      - STORAGE_DIR=/app/data/uploads
+    volumes:
+      - ./data:/app/data
