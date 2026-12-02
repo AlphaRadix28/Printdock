@@ -1,10 +1,35 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
-import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+
+function readEnvFile(filePath: string): Record<string, string> {
+  if (!fs.existsSync(filePath)) return {};
+  const result: Record<string, string> = {};
+  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    result[key] = val;
+  }
+  return result;
+}
 
 const prisma = new PrismaClient();
 
 async function main() {
+  const localEnv = readEnvFile(path.resolve(process.cwd(), '.env'));
+
   await prisma.globalSetting.upsert({
     where: { id: 1 },
     update: {},
@@ -17,23 +42,29 @@ async function main() {
     },
   });
 
-  const demoEmail = (process.env.DEMO_SHOP_EMAIL || 'demo@printdock.tech').trim().toLowerCase();
-  const envDemoPass = (process.env.DEMO_SHOP_PASSWORD || '').trim();
-  const isProd = process.env.NODE_ENV === 'production';
+  const demoEmail = (
+    process.env.DEMO_SHOP_EMAIL ||
+    localEnv.DEMO_SHOP_EMAIL ||
+    'demo@printdock.in'
+  )
+    .trim()
+    .toLowerCase();
+  const demoPassword = (
+    process.env.DEMO_SHOP_PASSWORD ||
+    localEnv.DEMO_SHOP_PASSWORD ||
+    ''
+  ).trim();
 
-  // Never seed a predictable/hardcoded demo password in production
-  if (!isProd || envDemoPass) {
+  if (demoPassword) {
     const existingDemo = await prisma.shop.findFirst({
       where: {
-        OR: [{ email: demoEmail }, { email: 'demo@printdock.in' }, { slug: 'royal-prints' }],
+        OR: [{ email: demoEmail }, { email: 'demo@printdock.tech' }, { slug: 'royal-prints' }],
       },
     });
 
-    const effectivePassword =
-      envDemoPass || existingDemo ? envDemoPass : crypto.randomBytes(16).toString('base64url');
-    const demoPassHash = effectivePassword ? await bcrypt.hash(effectivePassword, 10) : undefined;
+    const demoPassHash = await bcrypt.hash(demoPassword, 10);
 
-    if (!existingDemo && demoPassHash) {
+    if (!existingDemo) {
       await prisma.shop.create({
         data: {
           name: 'Royal Prints & Xerox',
@@ -48,16 +79,20 @@ async function main() {
           posterText: 'Scan QR to Upload & Print Instantly — Auto-Deleted in 30 Mins!',
         },
       });
-      console.log(`Seeded demo shop (${demoEmail} / /shop/royal-prints)`);
-    } else if (existingDemo && demoPassHash) {
+      console.log(`Seeded test shop (${demoEmail} / /shop/royal-prints)`);
+    } else {
       await prisma.shop.update({
         where: { id: existingDemo.id },
-        data: { passwordHash: demoPassHash, status: 'ACTIVE' },
+        data: {
+          email: demoEmail,
+          passwordHash: demoPassHash,
+          status: 'ACTIVE',
+        },
       });
-      console.log(`Updated demo shop password from DEMO_SHOP_PASSWORD (${existingDemo.email})`);
+      console.log(`Synced test shop credentials (${demoEmail} / /shop/royal-prints)`);
     }
   } else {
-    console.log('Skipping demo shop password seeding in production (DEMO_SHOP_PASSWORD not set).');
+    console.log('Skipping test shop password seeding (set DEMO_SHOP_PASSWORD in .env to enable).');
   }
 
   const existingAnnouncement = await prisma.announcement.findFirst();
