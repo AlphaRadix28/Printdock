@@ -9,3 +9,7 @@ prisma/*.db-shm
 .env
 .env.local
 tsconfig.tsbuildinfo
+.DS_Store
+src/.DS_Store
+.next-verify/
+tsconfig.tsbuildinfo
