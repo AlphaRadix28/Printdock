@@ -193,7 +193,7 @@ export function AdminDashboard({
     defaultMaxFileMb: 50,
     defaultMaxOrderMb: 1024,
     adminPhone: '+91 98765 43210',
-    adminEmail: 'support@printdock.in',
+    adminEmail: 'support@printdock.tech',
   });
 
   const loadOverview = useCallback(async () => {

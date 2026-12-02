@@ -29,7 +29,7 @@ const requestSchema = z.object({
   password: z
     .string()
     .min(6, 'Password must be at least 6 characters.')
-    .max(100, 'Password must be under 100 characters.'),
+    .max(128, 'Password must be under 128 characters.'),
   address: z.string().trim().min(3, 'Enter your shop street / building address.').max(240),
   area: z.string().trim().min(2, 'Enter your area or locality.').max(100),
   city: z.string().trim().min(2, 'Enter your city.').max(100),
@@ -113,7 +113,7 @@ export async function POST(req: Request) {
       ok: true,
       message: 'Account created in pending state! Admin will review and activate your shop soon.',
       adminPhone: settings?.adminPhone || process.env.ADMIN_CONTACT_PHONE || '+91 98765 43210',
-      adminEmail: settings?.adminEmail || process.env.ADMIN_CONTACT_EMAIL || 'support@printdock.in',
+      adminEmail: settings?.adminEmail || process.env.ADMIN_CONTACT_EMAIL || 'support@printdock.tech',
     });
   } catch (err) {
     console.error('Request access error:', err);

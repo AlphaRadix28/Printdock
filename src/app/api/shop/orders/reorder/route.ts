@@ -4,7 +4,7 @@ import { prisma } from '@/lib/db';
 import { getAuthenticatedShop } from '@/lib/auth';
 
 const reorderSchema = z.object({
-  orderedIds: z.array(z.string().min(1)).min(1),
+  orderedIds: z.array(z.string().min(1).max(64)).min(1).max(500),
 });
 
 export async function PATCH(req: Request) {
@@ -20,11 +20,12 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: 'Invalid order IDs' }, { status: 400 });
     }
 
+    const now = new Date();
     await prisma.$transaction(
       parsed.data.orderedIds.map((id, index) =>
         prisma.printOrder.updateMany({
           where: { id, shopId: shop.id },
-          data: { queuePosition: index + 1 },
+          data: { queuePosition: index + 1, updatedAt: now },
         })
       )
     );

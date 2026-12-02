@@ -1,7 +1,14 @@
 import { NextResponse } from 'next/server';
-import { createAdminSessionCookie } from '@/lib/auth';
+import { z } from 'zod';
+import { createAdminSessionCookie, safeStringEqual } from '@/lib/auth';
 import { verifyAdminCredentials } from '@/lib/admin-accounts';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
+
+const adminLoginSchema = z.object({
+  username: z.string().trim().min(1).max(64),
+  password: z.string().min(1).max(128),
+  secretPath: z.string().min(1).max(128),
+});
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
@@ -10,19 +17,25 @@ export async function POST(req: Request) {
   }
 
   try {
-    const { username, password, secretPath } = (await req.json()) as {
-      username?: string;
-      password?: string;
-      secretPath?: string;
-    };
+    const raw = await req.json();
+    const parsed = adminLoginSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Username, password, and access path are required' },
+        { status: 400 }
+      );
+    }
 
-    const expectedSecret = process.env.ADMIN_SECRET_PATH || 'control-vault-77';
-    if (secretPath !== expectedSecret) {
+    const { username, password, secretPath } = parsed.data;
+    const envSecret = (process.env.ADMIN_SECRET_PATH || '').trim();
+    const expectedSecret =
+      envSecret || (process.env.NODE_ENV === 'production' ? '' : 'control-vault-77');
+    if (!expectedSecret || !safeStringEqual(secretPath, expectedSecret)) {
       return NextResponse.json({ error: 'Invalid admin access path' }, { status: 403 });
     }
 
-    if (!username || !password) {
-      return NextResponse.json({ error: 'Username and password required' }, { status: 400 });
+    if (!checkRateLimit(`admin-login-user:${username.toLowerCase()}`, 10, 15 * 60 * 1000)) {
+      return NextResponse.json({ error: 'Too many login attempts for this account' }, { status: 429 });
     }
 
     const adminUser = await verifyAdminCredentials(username, password);

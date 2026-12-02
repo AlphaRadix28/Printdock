@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma, ensurePrismaWal } from '@/lib/db';
-import { getAuthenticatedShop, hashPassword, verifyPassword } from '@/lib/auth';
+import { createShopSessionCookie, getAuthenticatedShop, hashPassword, verifyPassword } from '@/lib/auth';
+import { PAPER_SIZE_PRESETS } from '@/lib/shared-constants';
 
 export async function GET() {
   await ensurePrismaWal();
@@ -12,7 +13,7 @@ export async function GET() {
 
   const globalSettings = await prisma.globalSetting.findUnique({ where: { id: 1 } });
   const adminPhone = globalSettings?.adminPhone || process.env.ADMIN_CONTACT_PHONE || '+91 98765 43210';
-  const adminEmail = globalSettings?.adminEmail || process.env.ADMIN_CONTACT_EMAIL || 'support@printdock.in';
+  const adminEmail = globalSettings?.adminEmail || process.env.ADMIN_CONTACT_EMAIL || 'support@printdock.tech';
 
   if (shop.status !== 'ACTIVE') {
     return NextResponse.json(
@@ -55,10 +56,14 @@ const patchSchema = z.object({
   cityArea: z.string().max(100).optional(),
   posterText: z.string().max(240).optional(),
   isPaused: z.boolean().optional(),
-  paperSizes: z.array(z.string().min(1).max(40)).min(1).max(25).optional(),
+  paperSizes: z
+    .array(z.enum(PAPER_SIZE_PRESETS))
+    .min(1)
+    .max(25)
+    .optional(),
   maxFileSizeMb: z.number().int().min(5).max(500).optional(),
-  currentPassword: z.string().optional(),
-  newPassword: z.string().min(6).max(100).optional(),
+  currentPassword: z.string().max(128).optional(),
+  newPassword: z.string().min(6).max(128).optional(),
 });
 
 export async function PATCH(req: Request) {
@@ -86,6 +91,7 @@ export async function PATCH(req: Request) {
       updateData.maxFileSizeMb = parsed.data.maxFileSizeMb;
     }
 
+    let passwordRotated = false;
     if (parsed.data.newPassword) {
       if (!parsed.data.currentPassword) {
         return NextResponse.json({ error: 'Current password is required' }, { status: 400 });
@@ -95,6 +101,8 @@ export async function PATCH(req: Request) {
         return NextResponse.json({ error: 'Current password is incorrect' }, { status: 400 });
       }
       updateData.passwordHash = await hashPassword(parsed.data.newPassword);
+      updateData.sessionVersion = { increment: 1 };
+      passwordRotated = true;
     }
 
     const updated = await prisma.shop.update({
@@ -102,7 +110,11 @@ export async function PATCH(req: Request) {
       data: updateData,
     });
 
-    return NextResponse.json({ ok: true, name: updated.name, isPaused: updated.isPaused });
+    const res = NextResponse.json({ ok: true, name: updated.name, isPaused: updated.isPaused });
+    if (passwordRotated) {
+      res.cookies.set(createShopSessionCookie(updated.id, updated.sessionVersion));
+    }
+    return res;
   } catch (err) {
     console.error('Shop PATCH error:', err);
     return NextResponse.json({ error: 'Failed to update settings' }, { status: 500 });

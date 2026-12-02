@@ -12,74 +12,128 @@ const createSchema = z.object({
   expiresAt: z.string().nullable().optional(),
 });
 
+const patchSchema = z.object({
+  id: z.number().int().positive(),
+  isActive: z.boolean().optional(),
+  durationMinutes: z.number().int().min(1).max(1440).optional(),
+  targetShopId: z.number().int().positive().nullable().optional(),
+  startsAt: z.string().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
+});
+
+function parseOptionalDate(raw: string | null | undefined): { valid: boolean; date: Date | null } {
+  if (!raw) return { valid: true, date: null };
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return { valid: false, date: null };
+  return { valid: true, date: d };
+}
+
 export async function POST(req: Request) {
   if (!isAdminAuthenticated()) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  const body = await req.json();
-  const parsed = createSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message || 'Title and message are required' },
-      { status: 400 }
-    );
+
+  try {
+    const body = await req.json();
+    const parsed = createSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Title and message are required' },
+        { status: 400 }
+      );
+    }
+
+    const startRes = parseOptionalDate(parsed.data.startsAt);
+    const endRes = parseOptionalDate(parsed.data.expiresAt);
+    if (!startRes.valid || !endRes.valid) {
+      return NextResponse.json({ error: 'Invalid date format' }, { status: 400 });
+    }
+
+    const startsAt = startRes.date ?? new Date();
+    const expiresAt = endRes.date;
+
+    if (expiresAt && expiresAt <= startsAt) {
+      return NextResponse.json(
+        { error: 'End time must be after start time.' },
+        { status: 400 }
+      );
+    }
+
+    if (parsed.data.targetShopId) {
+      const targetExists = await prisma.shop.findUnique({
+        where: { id: parsed.data.targetShopId },
+        select: { id: true },
+      });
+      if (!targetExists) {
+        return NextResponse.json({ error: 'Target shop not found' }, { status: 404 });
+      }
+    }
+
+    const item = await prisma.announcement.create({
+      data: {
+        title: parsed.data.title,
+        message: parsed.data.message,
+        targetShopId: parsed.data.targetShopId ?? null,
+        durationMinutes: parsed.data.durationMinutes,
+        startsAt,
+        expiresAt,
+        isActive: true,
+      },
+    });
+
+    await prisma.adminLog.create({
+      data: {
+        action: 'CREATE_ANNOUNCEMENT',
+        targetShopId: item.targetShopId,
+        details: `Posted "${item.title}" (${item.targetShopId ? `Shop #${item.targetShopId}` : 'All Shops'}, ${item.durationMinutes}m after login)`,
+      },
+    });
+
+    return NextResponse.json({ ok: true, announcement: item });
+  } catch {
+    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
   }
-
-  const startsAt = parsed.data.startsAt ? new Date(parsed.data.startsAt) : new Date();
-  const expiresAt = parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null;
-
-  if (expiresAt && expiresAt <= startsAt) {
-    return NextResponse.json(
-      { error: 'End time must be after start time.' },
-      { status: 400 }
-    );
-  }
-
-  const item = await prisma.announcement.create({
-    data: {
-      title: parsed.data.title,
-      message: parsed.data.message,
-      targetShopId: parsed.data.targetShopId ?? null,
-      durationMinutes: parsed.data.durationMinutes,
-      startsAt,
-      expiresAt,
-      isActive: true,
-    },
-  });
-
-  await prisma.adminLog.create({
-    data: {
-      action: 'CREATE_ANNOUNCEMENT',
-      targetShopId: item.targetShopId,
-      details: `Posted "${item.title}" (${item.targetShopId ? `Shop #${item.targetShopId}` : 'All Shops'}, ${item.durationMinutes}m after login)`,
-    },
-  });
-
-  return NextResponse.json({ ok: true, announcement: item });
 }
 
 export async function PATCH(req: Request) {
   if (!isAdminAuthenticated()) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  const body = (await req.json()) as {
-    id: number;
-    isActive?: boolean;
-    durationMinutes?: number;
-    targetShopId?: number | null;
-    startsAt?: string | null;
-    expiresAt?: string | null;
-  };
+  try {
+    const body = await req.json();
+    const parsed = patchSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid announcement update' },
+        { status: 400 }
+      );
+    }
 
-  const updateData: Record<string, unknown> = {};
-  if (body.isActive !== undefined) updateData.isActive = body.isActive;
-  if (body.durationMinutes !== undefined) updateData.durationMinutes = body.durationMinutes;
-  if (body.targetShopId !== undefined) updateData.targetShopId = body.targetShopId;
-  if (body.startsAt !== undefined) updateData.startsAt = body.startsAt ? new Date(body.startsAt) : new Date();
-  if (body.expiresAt !== undefined) updateData.expiresAt = body.expiresAt ? new Date(body.expiresAt) : null;
+    const existing = await prisma.announcement.findUnique({ where: { id: parsed.data.id } });
+    if (!existing) {
+      return NextResponse.json({ error: 'Announcement not found' }, { status: 404 });
+    }
 
-  await prisma.announcement.update({ where: { id: body.id }, data: updateData });
-  return NextResponse.json({ ok: true });
+    const updateData: Record<string, unknown> = {};
+    if (parsed.data.isActive !== undefined) updateData.isActive = parsed.data.isActive;
+    if (parsed.data.durationMinutes !== undefined) updateData.durationMinutes = parsed.data.durationMinutes;
+    if (parsed.data.targetShopId !== undefined) updateData.targetShopId = parsed.data.targetShopId;
+    if (parsed.data.startsAt !== undefined) {
+      const r = parseOptionalDate(parsed.data.startsAt);
+      if (!r.valid) return NextResponse.json({ error: 'Invalid startsAt date' }, { status: 400 });
+      updateData.startsAt = r.date ?? new Date();
+    }
+    if (parsed.data.expiresAt !== undefined) {
+      const r = parseOptionalDate(parsed.data.expiresAt);
+      if (!r.valid) return NextResponse.json({ error: 'Invalid expiresAt date' }, { status: 400 });
+      updateData.expiresAt = r.date;
+    }
+
+    await prisma.announcement.update({ where: { id: parsed.data.id }, data: updateData });
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  }
 }
 
 export async function DELETE(req: Request) {

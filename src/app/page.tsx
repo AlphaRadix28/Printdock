@@ -99,7 +99,7 @@ export default function HomePage() {
               </div>
               <div className="glass-card rounded-2xl p-3">
                 <p className="font-mono text-lg font-extrabold text-emerald-600 tabular-nums">0s</p>
-                <p className="text-[11px] text-slate-500">Kept after print</p>
+                <p className="text-[11px] text-slate-500">Files kept after print</p>
               </div>
               <div className="glass-card rounded-2xl p-3">
                 <p className="font-mono text-lg font-extrabold text-blue-600 tabular-nums">₹0</p>

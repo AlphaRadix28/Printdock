@@ -1,15 +1,26 @@
 import { NextResponse } from 'next/server';
+import path from 'node:path';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { hashPassword, isAdminAuthenticated } from '@/lib/auth';
 import { getBusiestHour } from '@/lib/daily-summary';
+import { FILES_DIR, STORAGE_ROOT, THUMBS_DIR } from '@/lib/constants';
+import { safeDeleteFile } from '@/lib/file-processor';
+
+function parseShopId(raw: string): number | null {
+  const num = Number(raw);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
 
 export async function GET(_req: Request, { params }: { params: { id: string } }) {
   if (!isAdminAuthenticated()) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const shopId = Number(params.id);
+  const shopId = parseShopId(params.id);
+  if (!shopId) {
+    return NextResponse.json({ error: 'Invalid shop ID' }, { status: 400 });
+  }
   const shop = await prisma.shop.findUnique({ where: { id: shopId } });
   if (!shop) {
     return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
@@ -86,7 +97,7 @@ const patchSchema = z.object({
     .max(50)
     .regex(/^[a-z0-9-]+$/, 'Slug must be lowercase letters, numbers, or hyphens')
     .optional(),
-  newPassword: z.string().min(6).max(100).optional(),
+  newPassword: z.string().min(6).max(128).optional(),
 });
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
@@ -94,7 +105,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const shopId = Number(params.id);
+  const shopId = parseShopId(params.id);
+  if (!shopId) {
+    return NextResponse.json({ error: 'Invalid shop ID' }, { status: 400 });
+  }
   const shop = await prisma.shop.findUnique({ where: { id: shopId } });
   if (!shop) {
     return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
@@ -135,7 +149,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     }
 
     if (action === 'disable') {
-      await prisma.shop.update({ where: { id: shopId }, data: { status: 'DISABLED' } });
+      await prisma.shop.update({
+        where: { id: shopId },
+        data: { status: 'DISABLED', sessionVersion: { increment: 1 } },
+      });
       await prisma.adminLog.create({
         data: {
           action: 'DISABLE_SHOP',
@@ -163,7 +180,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
         return NextResponse.json({ error: 'New password is required' }, { status: 400 });
       }
       const passwordHash = await hashPassword(newPassword);
-      await prisma.shop.update({ where: { id: shopId }, data: { passwordHash } });
+      await prisma.shop.update({
+        where: { id: shopId },
+        data: { passwordHash, sessionVersion: { increment: 1 } },
+      });
       await prisma.adminLog.create({
         data: {
           action: 'RESET_PASSWORD',
@@ -186,10 +206,32 @@ export async function DELETE(_req: Request, { params }: { params: { id: string }
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const shopId = Number(params.id);
-  const shop = await prisma.shop.findUnique({ where: { id: shopId } });
+  const shopId = parseShopId(params.id);
+  if (!shopId) {
+    return NextResponse.json({ error: 'Invalid shop ID' }, { status: 400 });
+  }
+  const shop = await prisma.shop.findUnique({
+    where: { id: shopId },
+    include: { orders: { include: { files: true } } },
+  });
   if (!shop) {
     return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
+  }
+
+  // Delete all uploaded files, thumbnails, merged PDFs, and shop logo on disk before DB cascade
+  for (const order of shop.orders) {
+    for (const f of order.files) {
+      safeDeleteFile(FILES_DIR, f.storedName);
+      if (f.printableName && f.printableName !== f.storedName) {
+        safeDeleteFile(FILES_DIR, f.printableName);
+      }
+      safeDeleteFile(THUMBS_DIR, f.thumbnailName);
+    }
+    safeDeleteFile(FILES_DIR, order.idCardMergedPdf);
+  }
+  if (shop.logoPath) {
+    const logoFile = path.basename(shop.logoPath);
+    safeDeleteFile(path.join(STORAGE_ROOT, 'logos'), logoFile);
   }
 
   await prisma.shop.delete({ where: { id: shopId } });

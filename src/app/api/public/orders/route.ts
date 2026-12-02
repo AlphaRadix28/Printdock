@@ -12,42 +12,43 @@ import {
   RETENTION_MS,
 } from '@/lib/constants';
 import {
-  convertOfficeToPdf,
   countPdfPages,
-  createThumbnail,
   ensureStorageDirs,
-  generateIdCardA4Pdf,
+  safeDeleteFile,
   verifyMagicBytes,
 } from '@/lib/file-processor';
-import { deleteTusUpload, getTusPaths, readTusMeta } from '@/lib/tus-store';
+import { enqueueOrderProcessing } from '@/lib/background-jobs';
+import { deleteTusUpload, getTusPaths, isValidTusId, readTusMeta } from '@/lib/tus-store';
 import { upsertTrackingStatus } from '@/lib/tracking-db';
 import { recordOrderCreatedInSummary, recordTraffic } from '@/lib/daily-summary';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 
 const standardFileSchema = z.object({
-  tusId: z.string().min(1),
+  tusId: z.string().refine(isValidTusId, 'Invalid upload ID'),
   copies: z.number().int().min(1).max(500).default(1),
   printMode: z.enum(['bw', 'color']).default('bw'),
   duplex: z.boolean().default(false),
   pageRange: z.string().max(60).optional().default(''),
-  paperSize: z.string().max(40).default('A4'),
+  paperSize: z.string().trim().min(1).max(40).default('A4'),
 });
 
 const orderSchema = z.object({
-  shopSlug: z.string().min(1),
+  shopSlug: z.string().trim().min(2).max(60).regex(/^[a-z0-9-]+$/),
   customerName: z.string().max(80).optional().default(''),
   note: z.string().max(500).optional().default(''),
   orderType: z.enum(['standard', 'id_card']),
   website: z.string().optional(), // honeypot
-  files: z.array(standardFileSchema).optional(),
+  files: z.array(standardFileSchema).max(100).optional(),
   idCard: z
     .object({
-      cardType: z.string().default('aadhaar'),
+      cardType: z
+        .enum(['aadhaar', 'pan', 'driving_license', 'voter_id', 'passport', 'college_id', 'other'])
+        .default('aadhaar'),
       layout: z.enum(['stacked', 'side_by_side']).default('stacked'),
       copies: z.number().int().min(1).max(100).default(1),
       printMode: z.enum(['bw', 'color']).default('color'),
-      frontTusId: z.string().min(1),
-      backTusId: z.string().min(1),
+      frontTusId: z.string().refine(isValidTusId, 'Invalid front upload ID'),
+      backTusId: z.string().refine(isValidTusId, 'Invalid back upload ID'),
     })
     .optional(),
 });
@@ -115,7 +116,7 @@ export async function POST(req: Request) {
     const preparedFiles: Array<{
       originalName: string;
       storedName: string;
-      printableName: string;
+      printableName: string | null;
       thumbnailName: string | null;
       mimeType: string;
       sizeBytes: bigint;
@@ -128,222 +129,240 @@ export async function POST(req: Request) {
       fileRole: string;
     }> = [];
 
-    let idCardMergedPdf: string | null = null;
-
-    if (data.orderType === 'standard') {
-      if (!data.files || data.files.length === 0) {
-        return NextResponse.json({ error: 'Please upload at least one file.' }, { status: 400 });
+    const idCardMergedPdf: string | null = null;
+    const movedStoredNames: string[] = [];
+    const rollbackMoved = () => {
+      for (const name of movedStoredNames) {
+        safeDeleteFile(FILES_DIR, name);
       }
+    };
 
-      for (const f of data.files) {
-        const meta = readTusMeta(f.tusId);
-        if (!meta || meta.offset !== meta.uploadLength) {
-          return NextResponse.json({ error: 'One or more uploads are incomplete.' }, { status: 400 });
+    try {
+      if (data.orderType === 'standard') {
+        if (!data.files || data.files.length === 0) {
+          return NextResponse.json({ error: 'Please upload at least one file.' }, { status: 400 });
         }
-        totalBytes += meta.uploadLength;
-      }
 
-      if (totalBytes > maxOrderBytes) {
-        return NextResponse.json(
-          { error: `Combined order size exceeds ${maxOrderMb}MB limit.` },
-          { status: 413 }
-        );
-      }
+        for (const f of data.files) {
+          const meta = readTusMeta(f.tusId);
+          if (!meta || meta.offset !== meta.uploadLength) {
+            return NextResponse.json({ error: 'One or more uploads are incomplete.' }, { status: 400 });
+          }
+          if (meta.shopSlug !== shop.slug) {
+            return NextResponse.json({ error: 'Upload does not belong to this shop.' }, { status: 403 });
+          }
+          totalBytes += meta.uploadLength;
+        }
 
-      for (const f of data.files) {
-        const meta = readTusMeta(f.tusId)!;
-        const { dataPath } = getTusPaths(f.tusId);
-        const sig = await verifyMagicBytes(dataPath, meta.filename);
-        if (!sig.valid) {
+        if (totalBytes > maxOrderBytes) {
           return NextResponse.json(
-            { error: `${meta.filename}: ${sig.error || 'Unsupported file'}` },
-            { status: 400 }
+            { error: `Combined order size exceeds ${maxOrderMb}MB limit.` },
+            { status: 413 }
           );
         }
 
-        const storedName = `${uuidv4()}.${sig.ext}`;
-        const finalPath = path.join(FILES_DIR, storedName);
-        fs.renameSync(dataPath, finalPath);
-        deleteTusUpload(f.tusId);
-
-        let printableName = storedName;
-        let pageCount = 1;
-
-        if (sig.ext === 'pdf') {
-          pageCount = await countPdfPages(finalPath);
-        } else if (OFFICE_EXTENSIONS.has(sig.ext)) {
-          const convertedPdf = await convertOfficeToPdf(finalPath);
-          if (convertedPdf) {
-            printableName = convertedPdf;
-            pageCount = await countPdfPages(path.join(FILES_DIR, convertedPdf));
+        for (const f of data.files) {
+          const meta = readTusMeta(f.tusId)!;
+          const { dataPath } = getTusPaths(f.tusId);
+          const sig = await verifyMagicBytes(dataPath, meta.filename);
+          if (!sig.valid) {
+            rollbackMoved();
+            return NextResponse.json(
+              { error: `${meta.filename}: ${sig.error || 'Unsupported file'}` },
+              { status: 400 }
+            );
           }
+
+          const storedName = `${uuidv4()}.${sig.ext}`;
+          const finalPath = path.join(FILES_DIR, storedName);
+          fs.renameSync(dataPath, finalPath);
+          movedStoredNames.push(storedName);
+          deleteTusUpload(f.tusId);
+
+          const isOffice = OFFICE_EXTENSIONS.has(sig.ext);
+          const printableName: string | null = isOffice ? null : storedName;
+          let pageCount = 1;
+
+          // Count small PDFs immediately; defer heavy >20MB PDFs, Office LibreOffice & Sharp thumbnails
+          if (sig.ext === 'pdf' && meta.uploadLength <= 20 * 1024 * 1024) {
+            pageCount = await countPdfPages(finalPath);
+          }
+
+          const thumbnailName: string | null = null;
+          const effPages = pageCount * f.copies;
+          totalPages += effPages;
+          if (f.printMode === 'color') colorPages += effPages;
+          else bwPages += effPages;
+
+          preparedFiles.push({
+            originalName: meta.filename,
+            storedName,
+            printableName,
+            thumbnailName,
+            mimeType: sig.mime,
+            sizeBytes: BigInt(meta.uploadLength),
+            pageCount,
+            copies: f.copies,
+            printMode: f.printMode,
+            duplex: f.duplex,
+            pageRange: f.pageRange?.trim() || null,
+            paperSize: f.paperSize,
+            fileRole: 'document',
+          });
+        }
+      } else {
+        // ID Card 2-in-1
+        if (!data.idCard) {
+          return NextResponse.json({ error: 'ID Card details missing.' }, { status: 400 });
+        }
+        const frontMeta = readTusMeta(data.idCard.frontTusId);
+        const backMeta = readTusMeta(data.idCard.backTusId);
+        if (
+          !frontMeta ||
+          !backMeta ||
+          frontMeta.offset !== frontMeta.uploadLength ||
+          backMeta.offset !== backMeta.uploadLength
+        ) {
+          return NextResponse.json({ error: 'Both front and back ID uploads must finish.' }, { status: 400 });
+        }
+        if (frontMeta.shopSlug !== shop.slug || backMeta.shopSlug !== shop.slug) {
+          return NextResponse.json({ error: 'Upload does not belong to this shop.' }, { status: 403 });
         }
 
-        const thumbnailName = await createThumbnail(finalPath, sig.ext, meta.filename);
-        const effPages = pageCount * f.copies;
-        totalPages += effPages;
-        if (f.printMode === 'color') colorPages += effPages;
-        else bwPages += effPages;
+        totalBytes = frontMeta.uploadLength + backMeta.uploadLength;
+        if (totalBytes > maxOrderBytes) {
+          return NextResponse.json(
+            { error: `Combined order size exceeds ${maxOrderMb}MB limit.` },
+            { status: 413 }
+          );
+        }
+        const frontTus = getTusPaths(data.idCard.frontTusId);
+        const backTus = getTusPaths(data.idCard.backTusId);
 
-        preparedFiles.push({
-          originalName: meta.filename,
-          storedName,
-          printableName,
-          thumbnailName,
-          mimeType: sig.mime,
-          sizeBytes: BigInt(meta.uploadLength),
-          pageCount,
-          copies: f.copies,
-          printMode: f.printMode,
-          duplex: f.duplex,
-          pageRange: f.pageRange?.trim() || null,
-          paperSize: f.paperSize,
-          fileRole: 'document',
-        });
+        const frontSig = await verifyMagicBytes(frontTus.dataPath, frontMeta.filename);
+        const backSig = await verifyMagicBytes(backTus.dataPath, backMeta.filename);
+
+        if (!frontSig.valid || !backSig.valid) {
+          return NextResponse.json({ error: 'ID card files must be valid JPG/PNG/WEBP/TIFF images.' }, { status: 400 });
+        }
+
+        const frontStored = `${uuidv4()}.${frontSig.ext}`;
+        const backStored = `${uuidv4()}.${backSig.ext}`;
+        const frontPath = path.join(FILES_DIR, frontStored);
+        const backPath = path.join(FILES_DIR, backStored);
+
+        fs.renameSync(frontTus.dataPath, frontPath);
+        movedStoredNames.push(frontStored);
+        fs.renameSync(backTus.dataPath, backPath);
+        movedStoredNames.push(backStored);
+        deleteTusUpload(data.idCard.frontTusId);
+        deleteTusUpload(data.idCard.backTusId);
+
+        const frontThumb: string | null = null;
+        const backThumb: string | null = null;
+
+        totalPages = data.idCard.copies;
+        if (data.idCard.printMode === 'color') colorPages = totalPages;
+        else bwPages = totalPages;
+
+        preparedFiles.push(
+          {
+            originalName: `Front - ${frontMeta.filename}`,
+            storedName: frontStored,
+            printableName: idCardMergedPdf,
+            thumbnailName: frontThumb,
+            mimeType: frontSig.mime,
+            sizeBytes: BigInt(frontMeta.uploadLength),
+            pageCount: 1,
+            copies: data.idCard.copies,
+            printMode: data.idCard.printMode,
+            duplex: false,
+            pageRange: null,
+            paperSize: 'A4',
+            fileRole: 'id_front',
+          },
+          {
+            originalName: `Back - ${backMeta.filename}`,
+            storedName: backStored,
+            printableName: idCardMergedPdf,
+            thumbnailName: backThumb,
+            mimeType: backSig.mime,
+            sizeBytes: BigInt(backMeta.uploadLength),
+            pageCount: 1,
+            copies: data.idCard.copies,
+            printMode: data.idCard.printMode,
+            duplex: false,
+            pageRange: null,
+            paperSize: 'A4',
+            fileRole: 'id_back',
+          }
+        );
       }
-    } else {
-      // ID Card 2-in-1
-      if (!data.idCard) {
-        return NextResponse.json({ error: 'ID Card details missing.' }, { status: 400 });
-      }
-      const frontMeta = readTusMeta(data.idCard.frontTusId);
-      const backMeta = readTusMeta(data.idCard.backTusId);
-      if (
-        !frontMeta ||
-        !backMeta ||
-        frontMeta.offset !== frontMeta.uploadLength ||
-        backMeta.offset !== backMeta.uploadLength
-      ) {
-        return NextResponse.json({ error: 'Both front and back ID uploads must finish.' }, { status: 400 });
-      }
 
-      totalBytes = frontMeta.uploadLength + backMeta.uploadLength;
-      const frontTus = getTusPaths(data.idCard.frontTusId);
-      const backTus = getTusPaths(data.idCard.backTusId);
-
-      const frontSig = await verifyMagicBytes(frontTus.dataPath, frontMeta.filename);
-      const backSig = await verifyMagicBytes(backTus.dataPath, backMeta.filename);
-
-      if (!frontSig.valid || !backSig.valid) {
-        return NextResponse.json({ error: 'ID card files must be valid JPG/PNG/TIFF images.' }, { status: 400 });
-      }
-
-      const frontStored = `${uuidv4()}.${frontSig.ext}`;
-      const backStored = `${uuidv4()}.${backSig.ext}`;
-      const frontPath = path.join(FILES_DIR, frontStored);
-      const backPath = path.join(FILES_DIR, backStored);
-
-      fs.renameSync(frontTus.dataPath, frontPath);
-      fs.renameSync(backTus.dataPath, backPath);
-      deleteTusUpload(data.idCard.frontTusId);
-      deleteTusUpload(data.idCard.backTusId);
-
-      idCardMergedPdf = await generateIdCardA4Pdf({
-        frontPath,
-        backPath,
-        layout: data.idCard.layout,
-        cardType: data.idCard.cardType,
-        printMode: data.idCard.printMode,
+      const order = await prisma.printOrder.create({
+        data: {
+          shopId: shop.id,
+          orderNumber: nextOrderNumber,
+          queuePosition: nextQueuePos,
+          trackingToken,
+          customerName: data.customerName?.trim() || null,
+          note: data.note?.trim() || null,
+          orderType: data.orderType,
+          status: 'new',
+          isRead: false,
+          totalBytes: BigInt(totalBytes),
+          totalPages,
+          bwPages,
+          colorPages,
+          idCardType: data.orderType === 'id_card' ? data.idCard!.cardType : null,
+          idCardLayout: data.orderType === 'id_card' ? data.idCard!.layout : null,
+          idCardCopies: data.orderType === 'id_card' ? data.idCard!.copies : 1,
+          idCardPrintMode: data.orderType === 'id_card' ? data.idCard!.printMode : 'color',
+          idCardMergedPdf,
+          expiresAt: new Date(Date.now() + RETENTION_MS.ABANDONED_ORDER_DELETE),
+          files: {
+            create: preparedFiles,
+          },
+        },
+        include: { files: true },
       });
 
-      const frontThumb = await createThumbnail(frontPath, frontSig.ext, frontMeta.filename);
-      const backThumb = await createThumbnail(backPath, backSig.ext, backMeta.filename);
-
-      totalPages = data.idCard.copies;
-      if (data.idCard.printMode === 'color') colorPages = totalPages;
-      else bwPages = totalPages;
-
-      preparedFiles.push(
-        {
-          originalName: `Front - ${frontMeta.filename}`,
-          storedName: frontStored,
-          printableName: idCardMergedPdf,
-          thumbnailName: frontThumb,
-          mimeType: frontSig.mime,
-          sizeBytes: BigInt(frontMeta.uploadLength),
-          pageCount: 1,
-          copies: data.idCard.copies,
-          printMode: data.idCard.printMode,
-          duplex: false,
-          pageRange: null,
-          paperSize: 'A4',
-          fileRole: 'id_front',
-        },
-        {
-          originalName: `Back - ${backMeta.filename}`,
-          storedName: backStored,
-          printableName: idCardMergedPdf,
-          thumbnailName: backThumb,
-          mimeType: backSig.mime,
-          sizeBytes: BigInt(backMeta.uploadLength),
-          pageCount: 1,
-          copies: data.idCard.copies,
-          printMode: data.idCard.printMode,
-          duplex: false,
-          pageRange: null,
-          paperSize: 'A4',
-          fileRole: 'id_back',
-        }
-      );
-    }
-
-    const order = await prisma.printOrder.create({
-      data: {
-        shopId: shop.id,
-        orderNumber: nextOrderNumber,
-        queuePosition: nextQueuePos,
-        trackingToken,
-        customerName: data.customerName?.trim() || null,
-        note: data.note?.trim() || null,
-        orderType: data.orderType,
+      // Update separate Fast Tracking DB
+      upsertTrackingStatus({
+        trackingToken: order.trackingToken,
+        orderId: order.id,
+        shopSlug: shop.slug!,
+        orderNumber: order.orderNumber,
         status: 'new',
-        isRead: false,
-        totalBytes: BigInt(totalBytes),
-        totalPages,
+        rejectReason: null,
+        fileCount: order.files.length,
+      });
+
+      // Kick off Office-to-PDF, ID-card A4 merge, and thumbnails asynchronously
+      enqueueOrderProcessing(order.id);
+
+      // Record summary & upload traffic
+      await recordOrderCreatedInSummary({
+        shopId: shop.id,
+        fileCount: order.files.length,
+        bytes: totalBytes,
         bwPages,
         colorPages,
-        idCardType: data.orderType === 'id_card' ? data.idCard!.cardType : null,
-        idCardLayout: data.orderType === 'id_card' ? data.idCard!.layout : null,
-        idCardCopies: data.orderType === 'id_card' ? data.idCard!.copies : 1,
-        idCardPrintMode: data.orderType === 'id_card' ? data.idCard!.printMode : 'color',
-        idCardMergedPdf,
-        expiresAt: new Date(Date.now() + RETENTION_MS.ABANDONED_ORDER_DELETE),
-        files: {
-          create: preparedFiles,
-        },
-      },
-      include: { files: true },
-    });
+      });
+      void recordTraffic(shop.id, 'upload');
 
-    // Update separate Fast Tracking DB
-    upsertTrackingStatus({
-      trackingToken: order.trackingToken,
-      orderId: order.id,
-      shopSlug: shop.slug!,
-      orderNumber: order.orderNumber,
-      status: 'new',
-      rejectReason: null,
-      fileCount: order.files.length,
-    });
-
-    // Record summary & upload traffic
-    await recordOrderCreatedInSummary({
-      shopId: shop.id,
-      fileCount: order.files.length,
-      bytes: totalBytes,
-      bwPages,
-      colorPages,
-    });
-    void recordTraffic(shop.id, 'upload');
-
-    return NextResponse.json({
-      ok: true,
-      orderId: order.id,
-      orderNumber: order.orderNumber,
-      trackingToken: order.trackingToken,
-      status: order.status,
-      fileCount: order.files.length,
-    });
+      return NextResponse.json({
+        ok: true,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        trackingToken: order.trackingToken,
+        status: order.status,
+        fileCount: order.files.length,
+      });
+    } catch (innerErr) {
+      rollbackMoved();
+      throw innerErr;
+    }
   } catch (err) {
     console.error('Order submit error:', err);
     return NextResponse.json({ error: 'Failed to submit order' }, { status: 500 });

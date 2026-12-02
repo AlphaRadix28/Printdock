@@ -1,12 +1,14 @@
 import { notFound } from 'next/navigation';
-import { getAuthenticatedAdmin } from '@/lib/auth';
+import { getAuthenticatedAdmin, safeStringEqual } from '@/lib/auth';
 import { AdminDashboard } from '@/components/admin/AdminDashboard';
 
 export const dynamic = 'force-dynamic';
 
 export default function SecretAdminPage({ params }: { params: { secret: string } }) {
-  const expectedSecret = process.env.ADMIN_SECRET_PATH || 'control-vault-77';
-  if (params.secret !== expectedSecret) {
+  const envSecret = (process.env.ADMIN_SECRET_PATH || '').trim();
+  const expectedSecret =
+    envSecret || (process.env.NODE_ENV === 'production' ? '' : 'control-vault-77');
+  if (!expectedSecret || !safeStringEqual(params.secret, expectedSecret)) {
     notFound();
   }
 

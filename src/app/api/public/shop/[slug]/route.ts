@@ -3,21 +3,30 @@ import { prisma, ensurePrismaWal } from '@/lib/db';
 import { DEFAULT_MAX_FILE_MB, DEFAULT_MAX_ORDER_MB } from '@/lib/constants';
 import { recordTraffic } from '@/lib/daily-summary';
 import { ensureCleanupScheduler } from '@/lib/cleanup';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 
-export async function GET(_req: Request, { params }: { params: { slug: string } }) {
+export async function GET(req: Request, { params }: { params: { slug: string } }) {
   await ensurePrismaWal();
   ensureCleanupScheduler();
 
+  const slug = (params.slug || '').trim().toLowerCase();
+  if (!/^[a-z0-9-]{2,60}$/.test(slug)) {
+    return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
+  }
+
   const shop = await prisma.shop.findUnique({
-    where: { slug: params.slug },
+    where: { slug },
   });
 
   if (!shop) {
     return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
   }
 
-  // Record view in traffic metrics
-  void recordTraffic(shop.id, 'view');
+  // Record view in traffic metrics (throttled per IP/shop so bots cannot inflate stats)
+  const ip = getClientIp(req);
+  if (checkRateLimit(`shop-view:${ip}:${shop.id}`, 10, 60 * 1000)) {
+    void recordTraffic(shop.id, 'view');
+  }
 
   const globalSettings = await prisma.globalSetting.findUnique({ where: { id: 1 } });
   let paperSizes: string[] = ['A4', 'Passport Size'];

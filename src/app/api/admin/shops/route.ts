@@ -14,7 +14,7 @@ const createShopSchema = z.object({
   ownerName: z.string().min(2).max(100),
   phone: z.string().min(6).max(20),
   email: z.string().email(),
-  password: z.string().min(6).max(100),
+  password: z.string().min(6).max(128),
 });
 
 export async function POST(req: Request) {

@@ -1,10 +1,21 @@
 import type { Metadata } from 'next';
 import './globals.css';
 
+const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://printdock.tech';
+
 export const metadata: Metadata = {
+  metadataBase: new URL(appUrl),
   title: 'Printdock — Fast & Private Print Queue for Print Shops',
   description:
     'Send documents & ID cards directly to your print shop queue via QR code. Files deleted instantly — zero data saved, full privacy.',
+  openGraph: {
+    title: 'Printdock — Fast & Private Print Queue for Print Shops',
+    description:
+      'Send PDFs, Office docs & 2-in-1 ID cards via QR code. Files are deleted instantly after printing.',
+    url: appUrl,
+    siteName: 'Printdock',
+    type: 'website',
+  },
 };
 
 export default function RootLayout({

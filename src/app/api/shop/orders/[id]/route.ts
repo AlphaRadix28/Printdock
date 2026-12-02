@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { getAuthenticatedShop } from '@/lib/auth';
-import { FILES_DIR, RETENTION_MS } from '@/lib/constants';
+import { FILES_DIR, RETENTION_MS, THUMBS_DIR } from '@/lib/constants';
 import { safeDeleteFile } from '@/lib/file-processor';
 import { upsertTrackingStatus } from '@/lib/tracking-db';
 import { recordOrderStatusChangeInSummary } from '@/lib/daily-summary';
@@ -63,11 +63,15 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     }
 
     if (action === 'mark_done') {
-      // Instantly delete all remaining files from server storage when order is completed
+      const isIdCard = order.orderType === 'id_card';
+      // Instantly delete all remaining files (and sensitive ID thumbnails) from server storage when order is completed
       for (const f of order.files) {
         safeDeleteFile(FILES_DIR, f.storedName);
         if (f.printableName && f.printableName !== f.storedName) {
           safeDeleteFile(FILES_DIR, f.printableName);
+        }
+        if (isIdCard) {
+          safeDeleteFile(THUMBS_DIR, f.thumbnailName);
         }
       }
       safeDeleteFile(FILES_DIR, order.idCardMergedPdf);
@@ -75,7 +79,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
       await prisma.$transaction([
         prisma.orderFile.updateMany({
           where: { orderId: order.id },
-          data: { isDeleted: true },
+          data: { isDeleted: true, ...(isIdCard ? { thumbnailName: null } : {}) },
         }),
         prisma.printOrder.update({
           where: { id: order.id },
@@ -147,21 +151,36 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
         return NextResponse.json({ error: 'Missing fileId' }, { status: 400 });
       }
       const targetFile = order.files.find((f) => f.id === fileId);
-      if (targetFile) {
-        // Instantly delete the printed file & converted PDF from server disk to free space immediately
-        safeDeleteFile(FILES_DIR, targetFile.storedName);
-        if (
-          targetFile.printableName &&
-          targetFile.printableName !== targetFile.storedName &&
-          targetFile.printableName !== order.idCardMergedPdf
-        ) {
-          safeDeleteFile(FILES_DIR, targetFile.printableName);
-        }
+      if (!targetFile) {
+        return NextResponse.json({ error: 'File not found in this order' }, { status: 404 });
+      }
+
+      const isIdCardFile =
+        order.orderType === 'id_card' ||
+        targetFile.fileRole === 'id_front' ||
+        targetFile.fileRole === 'id_back';
+
+      // Instantly delete the printed file & converted PDF (plus ID card thumbnails) from server disk
+      safeDeleteFile(FILES_DIR, targetFile.storedName);
+      if (
+        targetFile.printableName &&
+        targetFile.printableName !== targetFile.storedName &&
+        targetFile.printableName !== order.idCardMergedPdf
+      ) {
+        safeDeleteFile(FILES_DIR, targetFile.printableName);
+      }
+      if (isIdCardFile) {
+        safeDeleteFile(THUMBS_DIR, targetFile.thumbnailName);
       }
 
       await prisma.orderFile.updateMany({
         where: { id: fileId, orderId: order.id },
-        data: { status: 'printed', printedAt: now, isDeleted: true },
+        data: {
+          status: 'printed',
+          printedAt: now,
+          isDeleted: true,
+          ...(isIdCardFile ? { thumbnailName: null } : {}),
+        },
       });
 
       const refreshedFiles = await prisma.orderFile.findMany({ where: { orderId: order.id } });
@@ -205,6 +224,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (action === 'reject_file') {
       if (!fileId) {
         return NextResponse.json({ error: 'Missing fileId' }, { status: 400 });
+      }
+      const targetFile = order.files.find((f) => f.id === fileId);
+      if (!targetFile) {
+        return NextResponse.json({ error: 'File not found in this order' }, { status: 404 });
       }
       await prisma.orderFile.updateMany({
         where: { id: fileId, orderId: order.id },

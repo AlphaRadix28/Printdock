@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff, Lock, Mail, Phone, AlertTriangle } from 'lucide-react';
@@ -8,11 +8,14 @@ import { PrintdockLogo } from '@/components/PrintdockLogo';
 
 export default function LoginPage() {
   const router = useRouter();
+  const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [errorField, setErrorField] = useState<'email' | 'password' | null>(null);
   const [blockedInfo, setBlockedInfo] = useState<{
     code: string;
     adminPhone: string;
@@ -22,6 +25,7 @@ export default function LoginPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    setErrorField(null);
     setBlockedInfo(null);
     setLoading(true);
     try {
@@ -33,6 +37,11 @@ export default function LoginPage() {
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || 'Login failed');
+        if (data.field === 'email' || data.field === 'password') {
+          setErrorField(data.field);
+          if (data.field === 'email') emailRef.current?.focus();
+          else passwordRef.current?.focus();
+        }
         if (data.code === 'ACCOUNT_PENDING' || data.code === 'ACCOUNT_DISABLED') {
           setBlockedInfo({
             code: data.code,
@@ -105,6 +114,7 @@ export default function LoginPage() {
               <div className="relative">
                 <Mail className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <input
+                  ref={emailRef}
                   id="email"
                   name="email"
                   type="email"
@@ -113,12 +123,29 @@ export default function LoginPage() {
                   autoCapitalize="none"
                   spellCheck={false}
                   enterKeyHint="next"
+                  aria-invalid={errorField === 'email'}
+                  aria-describedby={errorField === 'email' ? 'login-email-error' : undefined}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (errorField === 'email') {
+                      setErrorField(null);
+                      setError('');
+                    }
+                  }}
                   placeholder="you@yourshop.in"
-                  className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-white pl-10 pr-4 text-base text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  className={`w-full min-h-[48px] rounded-xl border bg-white pl-10 pr-4 text-base text-slate-900 focus:outline-none focus:ring-2 ${
+                    errorField === 'email'
+                      ? 'border-red-500 focus:border-red-600 focus:ring-red-500/20'
+                      : 'border-slate-300 focus:border-blue-600 focus:ring-blue-600/20'
+                  }`}
                 />
               </div>
+              {errorField === 'email' && error && (
+                <p id="login-email-error" className="mt-1.5 text-xs font-medium text-red-600">
+                  {error}
+                </p>
+              )}
             </div>
 
             <div>
@@ -136,16 +163,29 @@ export default function LoginPage() {
               <div className="relative">
                 <Lock className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <input
+                  ref={passwordRef}
                   id="password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="current-password"
                   enterKeyHint="done"
+                  aria-invalid={errorField === 'password'}
+                  aria-describedby={errorField === 'password' ? 'login-password-error' : undefined}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (errorField === 'password') {
+                      setErrorField(null);
+                      setError('');
+                    }
+                  }}
                   placeholder="••••••••"
-                  className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-white pl-10 pr-11 text-base text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  className={`w-full min-h-[48px] rounded-xl border bg-white pl-10 pr-11 text-base text-slate-900 focus:outline-none focus:ring-2 ${
+                    errorField === 'password'
+                      ? 'border-red-500 focus:border-red-600 focus:ring-red-500/20'
+                      : 'border-slate-300 focus:border-blue-600 focus:ring-blue-600/20'
+                  }`}
                 />
                 <button
                   type="button"
@@ -157,6 +197,11 @@ export default function LoginPage() {
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
+              {errorField === 'password' && error && (
+                <p id="login-password-error" className="mt-1.5 text-xs font-medium text-red-600">
+                  {error}
+                </p>
+              )}
             </div>
 
             <button

@@ -25,10 +25,12 @@ import {
   PlayCircle,
   Printer,
   QrCode,
+  RefreshCw,
   Save,
   Settings,
   Store,
   Upload,
+  Volume2,
   Wifi,
   WifiOff,
   X,
@@ -36,7 +38,7 @@ import {
 } from 'lucide-react';
 import { PrintdockLogo } from '@/components/PrintdockLogo';
 import { DarkModeToggle } from '@/components/shopkeeper/DarkModeToggle';
-import { PAPER_SIZE_PRESETS, PRESET_REJECT_REASONS } from '@/lib/shared-constants';
+import { escapeHtml, PAPER_SIZE_PRESETS, PRESET_REJECT_REASONS } from '@/lib/shared-constants';
 import { formatAgo, formatBytes } from '@/lib/time';
 
 interface OrderFileDto {
@@ -56,6 +58,7 @@ interface OrderFileDto {
   printedAt: string | null;
   isDeleted: boolean;
   hasThumbnail: boolean;
+  isConverting?: boolean;
 }
 
 interface OrderDto {
@@ -77,6 +80,7 @@ interface OrderDto {
   idCardCopies: number;
   idCardPrintMode: string;
   hasMergedIdPdf: boolean;
+  isIdCardPreparing?: boolean;
   filesDeleted: boolean;
   createdAt: string;
   updatedAt: string;
@@ -142,6 +146,8 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
   const [announcements, setAnnouncements] = useState<AnnouncementDto[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [completedExpanded, setCompletedExpanded] = useState(false);
+  const [completedCount, setCompletedCount] = useState(0);
+  const [completedLoading, setCompletedLoading] = useState(false);
 
   const [connected, setConnected] = useState(true);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>('default');
@@ -158,6 +164,13 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
   const [hubMsg, setHubMsg] = useState('');
   const [hubErr, setHubErr] = useState('');
   const [hubSaving, setHubSaving] = useState(false);
+  const [hubCopied, setHubCopied] = useState(false);
+  const [shopDetails, setShopDetails] = useState<{
+    ownerName?: string;
+    phone?: string;
+    email?: string;
+    maxOrderSizeMb?: number;
+  } | null>(null);
   const [settingsForm, setSettingsForm] = useState({
     name: initialShop.name,
     cityArea: initialShop.cityArea,
@@ -186,6 +199,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const firstFetchDoneRef = useRef(false);
+  const ordersVersionRef = useRef<string>('');
 
   // Safari <dialog closedby="any"> fallback helper
   const attachLightDismiss = useCallback((dialog: HTMLDialogElement | null) => {
@@ -226,47 +240,78 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
     }
   }, []);
 
-  const fetchOrders = useCallback(async () => {
-    try {
-      const res = await fetch('/api/shop/orders', { cache: 'no-store' });
-      if (res.status === 401 || res.status === 403) {
-        router.push('/login');
-        return;
-      }
-      if (!res.ok) throw new Error('Fetch failed');
-      const data = await res.json();
-      setConnected(true);
+  const fetchOrders = useCallback(
+    async (opts?: { force?: boolean; includeCompleted?: boolean }) => {
+      try {
+        const wantCompleted = opts?.includeCompleted ?? completedExpanded;
+        const ver = opts?.force ? '' : ordersVersionRef.current;
+        const params = new URLSearchParams();
+        if (wantCompleted) params.set('includeCompleted', '1');
+        if (ver) params.set('version', ver);
 
-      const incomingActive: OrderDto[] = data.activeOrders || [];
-      setActiveOrders(incomingActive);
-      setCompletedOrders(data.completedOrders || []);
-      setUnreadCount(data.unreadCount || 0);
-      setAnnouncements(data.announcements || []);
-      setShop((prev) => ({ ...prev, isPaused: Boolean(data.isPaused) }));
+        const res = await fetch(`/api/shop/orders?${params.toString()}`, {
+          cache: 'no-store',
+          headers: ver ? { 'If-None-Match': `"${ver}"` } : undefined,
+        });
+        if (res.status === 401 || res.status === 403) {
+          router.push('/login');
+          return;
+        }
+        if (res.status === 304) {
+          setConnected(true);
+          return;
+        }
+        if (!res.ok) throw new Error('Fetch failed');
+        const data = await res.json();
+        setConnected(true);
 
-      // Detect brand new orders for ding + browser push + toast
-      if (firstFetchDoneRef.current) {
-        for (const o of incomingActive) {
-          if (!knownOrderIdsRef.current.has(o.id)) {
-            playDingSound();
-            setToastOrder(o);
-            setTimeout(() => setToastOrder((cur) => (cur?.id === o.id ? null : cur)), 6000);
+        if (typeof data.version === 'string') {
+          ordersVersionRef.current = data.version;
+        }
+        if (typeof data.completedCount === 'number') {
+          setCompletedCount(data.completedCount);
+        }
 
-            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-              new Notification(`New Print Order #${o.orderNumber}`, {
-                body: `${o.customerName || 'Customer'} • ${o.files.length} file(s)`,
-              });
+        if (data.changed === false) {
+          return;
+        }
+
+        const incomingActive: OrderDto[] = data.activeOrders || [];
+        setActiveOrders(incomingActive);
+        if (Array.isArray(data.completedOrders)) {
+          setCompletedOrders(data.completedOrders);
+          setCompletedLoading(false);
+        }
+        setUnreadCount(data.unreadCount || 0);
+        setAnnouncements(data.announcements || []);
+        setShop((prev) => ({ ...prev, isPaused: Boolean(data.isPaused) }));
+
+        // Detect brand new orders for ding + browser push + toast
+        if (firstFetchDoneRef.current) {
+          for (const o of incomingActive) {
+            if (!knownOrderIdsRef.current.has(o.id)) {
+              playDingSound();
+              setToastOrder(o);
+              setTimeout(() => setToastOrder((cur) => (cur?.id === o.id ? null : cur)), 6000);
+
+              if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                new Notification(`New Print Order #${o.orderNumber}`, {
+                  body: `${o.customerName || 'Customer'} • ${o.files.length} file(s)`,
+                });
+              }
             }
           }
         }
-      }
 
-      knownOrderIdsRef.current = new Set(incomingActive.map((o) => o.id));
-      firstFetchDoneRef.current = true;
-    } catch {
-      setConnected(false);
-    }
-  }, [router]);
+        knownOrderIdsRef.current = new Set(incomingActive.map((o) => o.id));
+        firstFetchDoneRef.current = true;
+      } catch {
+        setConnected(false);
+        setCompletedLoading(false);
+      }
+    },
+    [router, completedExpanded]
+  );
 
   useEffect(() => {
     void fetchOrders();
@@ -350,6 +395,13 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
   function printUrlInNewTab(url: string, onServed?: () => void) {
     const win = window.open(url, '_blank');
+    if (win) {
+      try {
+        win.opener = null;
+      } catch {
+        // ignore cross-origin restrictions
+      }
+    }
     let settled = false;
     const done = () => {
       if (settled) return;
@@ -449,7 +501,14 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
           name: d.name,
           cityArea: d.cityArea || '',
           logoPath: d.logoPath,
+          isPaused: Boolean(d.isPaused),
         }));
+        setShopDetails({
+          ownerName: d.ownerName,
+          phone: d.phone,
+          email: d.email,
+          maxOrderSizeMb: d.maxOrderSizeMb,
+        });
         setSettingsForm((prev) => ({
           ...prev,
           name: d.name,
@@ -543,16 +602,29 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
       setHubErr('Popups are blocked! Please allow popups for this site in your browser address bar.');
       return;
     }
+    try {
+      w.opener = null;
+    } catch {
+      // ignore
+    }
+    const safeShopName = escapeHtml(shop.name);
     w.document.write(`
       <html><head><title>Printdock Test Print</title></head>
       <body style="font-family:sans-serif;padding:40px;text-align:center;">
         <h1>Printdock Test Print</h1>
-        <p>Shop: <strong>${shop.name}</strong></p>
+        <p>Shop: <strong>${safeShopName}</strong></p>
         <p>Your printer &amp; browser print dialog are working properly!</p>
-        <script>window.onload=function(){window.print();}</script>
       </body></html>
     `);
     w.document.close();
+    w.focus();
+    setTimeout(() => {
+      try {
+        w.print();
+      } catch {
+        // ignore
+      }
+    }, 150);
   }
 
   async function handleLogout() {
@@ -956,13 +1028,22 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
           <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <button
               type="button"
-              onClick={() => setCompletedExpanded((v) => !v)}
+              onClick={() => {
+                const next = !completedExpanded;
+                setCompletedExpanded(next);
+                if (next) {
+                  if (completedOrders.length === 0 && completedCount > 0) {
+                    setCompletedLoading(true);
+                  }
+                  void fetchOrders({ force: true, includeCompleted: true });
+                }
+              }}
               className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60"
             >
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                 <span className="text-sm font-bold">
-                  Completed &amp; Rejected ({completedOrders.length})
+                  Completed &amp; Rejected ({completedExpanded ? completedOrders.length : completedCount})
                 </span>
               </div>
               {completedExpanded ? (
@@ -974,7 +1055,9 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
             {completedExpanded && (
               <div className="border-t border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
-                {completedOrders.length === 0 ? (
+                {completedLoading && completedOrders.length === 0 ? (
+                  <p className="p-4 text-xs text-slate-500 text-center">Loading completed orders...</p>
+                ) : completedOrders.length === 0 ? (
                   <p className="p-4 text-xs text-slate-500 text-center">No completed orders yet.</p>
                 ) : (
                   completedOrders.map((order) => (
@@ -1102,12 +1185,15 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
               )}
 
               {/* ID Card Merged Print Banner */}
-              {selectedOrder.orderType === 'id_card' && selectedOrder.hasMergedIdPdf && (
+              {selectedOrder.orderType === 'id_card' && (selectedOrder.hasMergedIdPdf || selectedOrder.isIdCardPreparing) && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 p-4 text-white">
                   <div>
                     <p className="font-bold text-sm">
-                      2-in-1 A4 ID Card Sheet Ready ({selectedOrder.idCardType?.toUpperCase()} •{' '}
-                      {selectedOrder.idCardLayout === 'side_by_side' ? 'Side-by-Side' : 'Stacked'})
+                      {selectedOrder.hasMergedIdPdf
+                        ? `2-in-1 A4 ID Card Sheet Ready (${selectedOrder.idCardType?.toUpperCase()} • ${
+                            selectedOrder.idCardLayout === 'side_by_side' ? 'Side-by-Side' : 'Stacked'
+                          })`
+                        : `Preparing 2-in-1 A4 ID Card Sheet (${selectedOrder.idCardType?.toUpperCase()})...`}
                     </p>
                     <p className="text-xs text-blue-100">
                       {selectedOrder.idCardCopies} copy/copies •{' '}
@@ -1193,6 +1279,11 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                             )}
                           </div>
 
+                          {file.isConverting && (
+                            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/60 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                              Preparing PDF preview...
+                            </span>
+                          )}
                           {file.status === 'printed' && (
                             <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-900 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                               <Check className="h-3 w-3" /> Printed
@@ -1219,7 +1310,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                           <a
                             href={`/api/files/${file.id}?mode=download`}
                             title="Download original file for editing"
-                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
+                            className="inline-flex min-w-[50px] items-center justify-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
                           >
                             <Download className="h-3.5 w-3.5" />
                           </a>
@@ -1459,28 +1550,40 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
         ref={shopHubDialogRef}
         {...({ closedby: 'any' } as Record<string, string>)}
         aria-labelledby="hub-title"
-        className="w-[95vw] max-w-2xl rounded-3xl bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl"
+        className="w-[95vw] max-w-4xl rounded-3xl bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl"
       >
         {/* Top Profile Header */}
         <div className="no-print flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-6 py-4">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-3.5 min-w-0">
             {shop.logoPath ? (
               <img
                 src={shop.logoPath}
                 alt={shop.name}
-                className="h-11 w-11 rounded-2xl object-cover ring-1 ring-slate-200 dark:ring-slate-700"
+                className="h-12 w-12 rounded-2xl object-cover ring-1 ring-slate-200 dark:ring-slate-700"
               />
             ) : (
-              <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-sm font-bold text-white shrink-0">
+              <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600 text-sm font-bold text-white shrink-0">
                 {shopInitials || <Store className="h-5 w-5" />}
               </span>
             )}
             <div className="min-w-0">
-              <h1 id="hub-title" className="truncate text-base font-bold">
-                {shop.name}
-              </h1>
+              <div className="flex items-center gap-2">
+                <h1 id="hub-title" className="truncate text-lg font-bold">
+                  {shop.name}
+                </h1>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    shop.isPaused
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                  }`}
+                >
+                  {shop.isPaused ? 'Queue Paused' : 'Live & Accepting'}
+                </span>
+              </div>
               <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                 /shop/{shop.slug} {shop.cityArea ? `• ${shop.cityArea}` : ''}
+                {shopDetails?.ownerName ? ` • Owner: ${shopDetails.ownerName}` : ''}
               </p>
             </div>
           </div>
@@ -1497,7 +1600,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
         {/* Simple Tabs inside Window */}
         <div className="no-print grid grid-cols-3 gap-1 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 px-6 py-2">
           {[
-            { id: 'account', label: 'Account & Theme', icon: Store },
+            { id: 'account', label: 'Account & Controls', icon: Store },
             { id: 'settings', label: 'Shop Settings', icon: Settings },
             { id: 'poster', label: 'QR Poster', icon: QrCode },
           ].map((t) => (
@@ -1505,7 +1608,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
               key={t.id}
               type="button"
               onClick={() => setHubTab(t.id as typeof hubTab)}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-xs font-bold transition ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs font-bold transition ${
                 hubTab === t.id
                   ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -1517,7 +1620,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
           ))}
         </div>
 
-        <div className="p-6 max-h-[75vh] overflow-y-auto space-y-5">
+        <div className="p-6 sm:p-7 max-h-[82vh] overflow-y-auto space-y-5">
           {hubMsg && (
             <div className="no-print rounded-xl bg-emerald-50 dark:bg-emerald-950/50 p-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
               {hubMsg}
@@ -1531,17 +1634,86 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
           {hubTab === 'account' && (
             <div className="space-y-5">
-              {/* Theme Switcher */}
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
-                <p className="text-sm font-bold">Theme / Dark Mode</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Follow your computer or switch manually between Light &amp; Dark.
-                </p>
-                <DarkModeToggle variant="segmented" />
+              {/* Account Snapshot + Queue Pause Toggle */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1 text-xs">
+                  <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Shop Account &amp; Queue Status
+                  </p>
+                  <p className="text-slate-600 dark:text-slate-400">
+                    {shopDetails?.email ? `${shopDetails.email}` : 'Loading account...'}
+                    {shopDetails?.phone ? ` • +91 ${shopDetails.phone}` : ''}
+                  </p>
+                  <p className="text-slate-500 dark:text-slate-400">
+                    Limits: <strong>{settingsForm.maxFileSizeMb} MB/file</strong> •{' '}
+                    <strong>{shopDetails?.maxOrderSizeMb || 1024} MB/order</strong> • Active queue:{' '}
+                    <strong>{activeOrders.length}</strong> • Completed: <strong>{completedCount}</strong>
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={togglePause}
+                  className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
+                    shop.isPaused
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-amber-500 text-white hover:bg-amber-600'
+                  }`}
+                >
+                  {shop.isPaused ? (
+                    <>
+                      <PlayCircle className="h-4 w-4" /> Resume Accepting Orders
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="h-4 w-4" /> Pause Orders Temporarily
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Theme + Alerts / Sound Controls */}
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+                  <p className="text-sm font-bold">Theme / Dark Mode</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Follow your computer or switch manually between Light &amp; Dark.
+                  </p>
+                  <DarkModeToggle variant="segmented" />
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                  <div>
+                    <p className="text-sm font-bold">Sound &amp; Desktop Alerts</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Test your counter speaker ding &amp; browser alerts for new incoming files.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playDingSound();
+                        setHubMsg('Played order alert sound!');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
+                    >
+                      <Volume2 className="h-3.5 w-3.5 text-blue-600" /> Test Ding Sound
+                    </button>
+                    <button
+                      type="button"
+                      onClick={requestNotificationPermission}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
+                    >
+                      <Bell className="h-3.5 w-3.5 text-amber-500" />{' '}
+                      {notifPerm === 'granted' ? 'Alerts Enabled' : 'Enable Desktop Alerts'}
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Quick Shop Actions */}
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <button
                   type="button"
                   onClick={() => setHubTab('settings')}
@@ -1552,6 +1724,37 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                     <p className="text-sm font-bold">Edit Shop Settings</p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       Logo, paper sizes, password
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    shopHubDialogRef.current?.close();
+                    void openSummaryModal();
+                  }}
+                  className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 text-left hover:border-blue-500 transition"
+                >
+                  <BarChart3 className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <div>
+                    <p className="text-sm font-bold">Daily Summary</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Orders, B&amp;W vs Color pages
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setHubTab('poster')}
+                  className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 text-left hover:border-blue-500 transition"
+                >
+                  <QrCode className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div>
+                    <p className="text-sm font-bold">Counter QR Poster</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Print A4 or download PNG
                     </p>
                   </div>
                 </button>
@@ -1569,24 +1772,54 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                     </p>
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void fetchOrders({ force: true, includeCompleted: completedExpanded });
+                    setHubMsg('Queue synced with server!');
+                  }}
+                  className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 text-left hover:border-blue-500 transition"
+                >
+                  <RefreshCw className="h-5 w-5 text-slate-600 dark:text-slate-300 shrink-0" />
+                  <div>
+                    <p className="text-sm font-bold">Sync Queue Now</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Force refresh incoming jobs
+                    </p>
+                  </div>
+                </button>
               </div>
 
               {/* Customer Link */}
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                     Customer Upload Link
                   </p>
                   <p className="truncate font-mono text-xs font-bold">{customerUrl}</p>
                 </div>
-                <a
-                  href={`/shop/${shop.slug}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white"
-                >
-                  Open <ExternalLink className="h-3.5 w-3.5" />
-                </a>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(customerUrl);
+                      setHubCopied(true);
+                      setTimeout(() => setHubCopied(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700"
+                  >
+                    <Copy className="h-3.5 w-3.5" /> {hubCopied ? 'Copied!' : 'Copy Link'}
+                  </button>
+                  <a
+                    href={`/shop/${shop.slug}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700"
+                  >
+                    Open <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                </div>
               </div>
 
               {/* Logout Button */}
@@ -1666,9 +1899,37 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
               </div>
 
               <div>
-                <span className="block text-xs font-semibold mb-2">
-                  Paper Sizes (A4 &amp; Passport Size shown first)
-                </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-semibold">
+                    Paper Sizes (A4 &amp; Passport Size shown first)
+                  </span>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettingsForm((prev) => ({
+                          ...prev,
+                          paperSizes: ['A4', 'Passport Size'],
+                        }))
+                      }
+                      className="text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+                    >
+                      A4 + Passport
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettingsForm((prev) => ({
+                          ...prev,
+                          paperSizes: [...PAPER_SIZE_PRESETS],
+                        }))
+                      }
+                      className="text-slate-500 dark:text-slate-400 font-semibold hover:underline"
+                    >
+                      Select All
+                    </button>
+                  </div>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {PAPER_SIZE_PRESETS.map((sz) => {
                     const active = settingsForm.paperSizes.includes(sz);
@@ -1726,45 +1987,75 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
           {hubTab === 'poster' && (
             <div className="space-y-4">
-              <div className="no-print flex items-center justify-between">
+              <div className="no-print flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Plain Black &amp; White QR code for reliable camera scanning
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
+                <div className="flex items-center gap-2">
+                  {qrData && (
+                    <a
+                      href={qrData.qrDataUrl}
+                      download={`${shop.slug}-qr.png`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Download QR PNG
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
                     if (!qrData) return;
                     const w = window.open('', '_blank', 'width=800,height=900');
                     if (!w) {
                       setHubErr('Popups are blocked! Allow popups to print the A4 poster.');
                       return;
                     }
+                    try {
+                      w.opener = null;
+                    } catch {
+                      // ignore
+                    }
+                    const safeName = escapeHtml(shop.name);
+                    const safeArea = escapeHtml(shop.cityArea);
+                    const safePosterText = escapeHtml(settingsForm.posterText);
+                    const safeShopUrl = escapeHtml(qrData.shopUrl);
+                    const safeQrSrc = qrData.qrDataUrl.startsWith('data:image/')
+                      ? escapeHtml(qrData.qrDataUrl)
+                      : '';
                     w.document.write(`
-                      <html><head><title>Printdock QR Poster — ${shop.name}</title></head>
+                      <html><head><title>Printdock QR Poster — ${safeName}</title></head>
                       <body style="font-family:system-ui,sans-serif;padding:36px;text-align:center;color:#0f172a;">
                         <div style="max-width:560px;margin:0 auto;border:4px solid #0f172a;border-radius:24px;padding:36px;">
                           <p style="font-size:12px;font-weight:800;letter-spacing:2px;color:#1d4ed8;margin:0;">PRINTDOCK INSTANT PRINT QUEUE</p>
-                          <h1 style="font-size:32px;font-weight:900;margin:8px 0 4px;">${shop.name}</h1>
-                          ${shop.cityArea ? `<p style="font-size:14px;color:#475569;margin:0 0 20px;">${shop.cityArea}</p>` : ''}
-                          <img src="${qrData.qrDataUrl}" alt="Shop QR" style="width:280px;height:280px;border:2px solid #0f172a;padding:8px;background:#fff;margin:16px auto;display:block;" />
-                          <p style="font-size:18px;font-weight:700;margin:16px 0;">${settingsForm.posterText}</p>
+                          <h1 style="font-size:32px;font-weight:900;margin:8px 0 4px;">${safeName}</h1>
+                          ${safeArea ? `<p style="font-size:14px;color:#475569;margin:0 0 20px;">${safeArea}</p>` : ''}
+                          <img src="${safeQrSrc}" alt="Shop QR" style="width:280px;height:280px;border:2px solid #0f172a;padding:8px;background:#fff;margin:16px auto;display:block;" />
+                          <p style="font-size:18px;font-weight:700;margin:16px 0;">${safePosterText}</p>
                           <div style="background:#f1f5f9;border-radius:16px;padding:16px;text-align:left;font-size:14px;line-height:1.6;">
                             <strong>How to Print:</strong><br/>
                             1. Open your phone camera &amp; scan the QR code above.<br/>
                             2. Select your PDF, Photo, Word/Excel file, or 2-in-1 ID Card.<br/>
                             3. Tap Send — files are deleted instantly, zero data saved!
                           </div>
-                          <p style="margin-top:16px;font-size:12px;font-family:monospace;color:#64748b;">${qrData.shopUrl}</p>
+                          <p style="margin-top:16px;font-size:12px;font-family:monospace;color:#64748b;">${safeShopUrl}</p>
                         </div>
-                        <script>window.onload=function(){window.print();}</script>
                       </body></html>
                     `);
                     w.document.close();
+                    w.focus();
+                    setTimeout(() => {
+                      try {
+                        w.print();
+                      } catch {
+                        // ignore
+                      }
+                    }, 150);
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
                 >
                   <Printer className="h-4 w-4" /> Print A4 Poster
                 </button>
+                </div>
               </div>
 
               <div className="print-only-poster mx-auto max-w-md rounded-2xl border-2 border-slate-900 bg-white p-6 text-center text-slate-900">

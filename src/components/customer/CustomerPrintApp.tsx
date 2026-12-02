@@ -25,6 +25,15 @@ import {
 } from 'lucide-react';
 import { PrintdockLogo } from '@/components/PrintdockLogo';
 import { ID_CARD_TYPES } from '@/lib/shared-constants';
+import {
+  compressImageForPrint,
+  getAdaptiveChunkSize,
+  getFileExt,
+  isCompressiblePhoto,
+  shouldSkipServerInspect,
+} from '@/lib/client-upload';
+
+const MAX_CONCURRENT_UPLOADS = 3;
 
 export interface PublicShopData {
   id: number;
@@ -42,12 +51,14 @@ export interface PublicShopData {
 interface QueuedClientFile {
   localId: string;
   file: File;
+  originalBytes?: number;
+  compressed?: boolean;
   previewUrl: string | null;
   tusId: string | null;
   uploadObj: tus.Upload | null;
   progress: number; // 0..100
   bytesUploaded: number;
-  status: 'uploading' | 'ready' | 'error';
+  status: 'compressing' | 'queued' | 'uploading' | 'ready' | 'error';
   errorMsg?: string;
   pageCount: number;
   ext: string;
@@ -64,7 +75,7 @@ interface IdSideUpload {
   tusId: string | null;
   uploadObj: tus.Upload | null;
   progress: number;
-  status: 'empty' | 'uploading' | 'ready' | 'error';
+  status: 'empty' | 'compressing' | 'uploading' | 'ready' | 'error';
   errorMsg?: string;
 }
 
@@ -93,9 +104,11 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
   const [note, setNote] = useState('');
   const [honeypot, setHoneypot] = useState('');
 
-  // Standard upload list
+  // Standard upload list (photo optimization always enabled automatically)
   const [files, setFiles] = useState<QueuedClientFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  const startedUploadIdsRef = useRef<Set<string>>(new Set());
+  const removedIdsRef = useRef<Set<string>>(new Set());
 
   // ID Card 2-in-1 state
   const [idCardType, setIdCardType] = useState('aadhaar');
@@ -205,100 +218,89 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
     return () => clearInterval(timer);
   }, [tracking, pollTracking]);
 
-  function startTusUpload(
-    file: File,
-    onProgress: (pct: number, bytesSent: number) => void,
-    onSuccess: (tusId: string, inspectData: { pageCount: number; ext: string }) => void,
-    onError: (msg: string) => void
-  ): tus.Upload {
-    const endpoint = `${window.location.origin}/api/upload`;
-    const upload = new tus.Upload(file, {
-      endpoint,
-      chunkSize: 5 * 1024 * 1024, // 5MB chunks for Indian mobile networks
-      retryDelays: [0, 1000, 3000, 5000],
-      metadata: {
-        filename: file.name,
-        filetype: file.type || 'application/octet-stream',
-        shopSlug: shop.slug,
-      },
-      onError: (err) => {
-        onError(err.message || 'Upload failed');
-      },
-      onProgress: (bytesUploaded, bytesTotal) => {
-        const pct = Math.min(99, Math.round((bytesUploaded / bytesTotal) * 100));
-        onProgress(pct, bytesUploaded);
-      },
-      onSuccess: async () => {
-        const urlParts = (upload.url || '').split('/');
-        const tusId = urlParts[urlParts.length - 1];
-        if (!tusId) {
-          onError('Upload ID missing');
-          return;
-        }
-        try {
-          const res = await fetch('/api/public/upload-inspect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ tusId }),
-          });
-          const data = await res.json();
-          if (!res.ok || !data.valid) {
-            onError(data.error || 'Unsupported or invalid file signature');
+  const startTusUpload = useCallback(
+    (
+      file: File,
+      onProgress: (pct: number, bytesSent: number) => void,
+      onSuccess: (tusId: string, inspectData: { pageCount: number; ext: string }) => void,
+      onError: (msg: string) => void
+    ): tus.Upload => {
+      const endpoint = `${window.location.origin}/api/upload`;
+      const { chunkSize } = getAdaptiveChunkSize();
+      const skipInspect = shouldSkipServerInspect(file.name);
+      const ext = getFileExt(file.name);
+
+      const upload = new tus.Upload(file, {
+        endpoint,
+        chunkSize,
+        retryDelays: [0, 1000, 3000, 5000],
+        metadata: {
+          filename: file.name,
+          filetype: file.type || 'application/octet-stream',
+          shopSlug: shop.slug,
+        },
+        onError: (err) => {
+          onError(err.message || 'Upload failed');
+        },
+        onProgress: (bytesUploaded, bytesTotal) => {
+          const pct = Math.min(99, Math.round((bytesUploaded / bytesTotal) * 100));
+          onProgress(pct, bytesUploaded);
+        },
+        onSuccess: async () => {
+          const urlParts = (upload.url || '').split('/');
+          const tusId = urlParts[urlParts.length - 1];
+          if (!tusId) {
+            onError('Upload ID missing');
             return;
           }
-          onSuccess(tusId, { pageCount: data.pageCount || 1, ext: data.ext || '' });
-        } catch {
-          onError('Could not verify file on server');
-        }
-      },
-    });
 
-    upload.start();
-    return upload;
-  }
+          // Simple JPG/PNG images go Ready immediately; magic-byte check runs on final order submit
+          if (skipInspect) {
+            onSuccess(tusId, { pageCount: 1, ext: ext === 'jpeg' ? 'jpg' : ext });
+            return;
+          }
 
-  function handleSelectStandardFiles(selectedList: FileList | null) {
-    if (!selectedList || selectedList.length === 0) return;
-    setSubmitError('');
+          try {
+            const res = await fetch('/api/public/upload-inspect', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ tusId }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.valid) {
+              onError(data.error || 'Unsupported or invalid file signature');
+              return;
+            }
+            onSuccess(tusId, { pageCount: data.pageCount || 1, ext: data.ext || '' });
+          } catch {
+            onError('Could not verify file on server');
+          }
+        },
+      });
 
-    const incoming = Array.from(selectedList);
-    let runningBytes = totalSelectedBytes;
+      upload.start();
+      return upload;
+    },
+    [shop.slug]
+  );
 
-    for (const f of incoming) {
-      if (f.size > maxFileBytes) {
-        setSubmitError(`"${f.name}" exceeds ${shop.maxFileSizeMb}MB per-file limit.`);
-        continue;
-      }
-      if (runningBytes + f.size > maxOrderBytes) {
-        setSubmitError(`Total combined size cannot exceed ${shop.maxOrderSizeMb}MB (1GB).`);
-        break;
-      }
-      runningBytes += f.size;
+  // Parallel TUS queue pump: runs up to MAX_CONCURRENT_UPLOADS (3) uploads concurrently
+  useEffect(() => {
+    const activeCount = files.filter((f) => f.status === 'uploading').length;
+    const availableSlots = Math.max(0, MAX_CONCURRENT_UPLOADS - activeCount);
+    if (availableSlots === 0) return;
 
-      const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const isImg = f.type.startsWith('image/');
-      const previewUrl = isImg ? URL.createObjectURL(f) : null;
+    const candidates = files
+      .filter((f) => f.status === 'queued' && !startedUploadIdsRef.current.has(f.localId))
+      .slice(0, availableSlots);
 
-      const entry: QueuedClientFile = {
-        localId,
-        file: f,
-        previewUrl,
-        tusId: null,
-        uploadObj: null,
-        progress: 0,
-        bytesUploaded: 0,
-        status: 'uploading',
-        pageCount: 1,
-        ext: f.name.split('.').pop()?.toLowerCase() || '',
-        copies: 1,
-        printMode: 'bw',
-        duplex: false,
-        pageRange: '',
-        paperSize: shop.paperSizes[0] || 'A4',
-      };
+    if (candidates.length === 0) return;
 
+    for (const target of candidates) {
+      startedUploadIdsRef.current.add(target.localId);
+      const localId = target.localId;
       const uploadObj = startTusUpload(
-        f,
+        target.file,
         (pct, bytesSent) => {
           setFiles((prev) =>
             prev.map((item) =>
@@ -332,12 +334,100 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
         }
       );
 
-      entry.uploadObj = uploadObj;
+      setFiles((prev) =>
+        prev.map((item) =>
+          item.localId === localId ? { ...item, status: 'uploading', uploadObj } : item
+        )
+      );
+    }
+  }, [files, startTusUpload]);
+
+  function handleSelectStandardFiles(selectedList: FileList | null) {
+    if (!selectedList || selectedList.length === 0) return;
+    setSubmitError('');
+
+    const incoming = Array.from(selectedList);
+    let runningBytes = totalSelectedBytes;
+
+    for (const f of incoming) {
+      const canCompress = isCompressiblePhoto(f);
+      if (!canCompress && f.size > maxFileBytes) {
+        setSubmitError(`"${f.name}" exceeds ${shop.maxFileSizeMb}MB per-file limit.`);
+        continue;
+      }
+      if (!canCompress && runningBytes + f.size > maxOrderBytes) {
+        setSubmitError(`Total combined size cannot exceed ${shop.maxOrderSizeMb}MB (1GB).`);
+        break;
+      }
+      runningBytes += f.size;
+
+      const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const isImg = f.type.startsWith('image/');
+      const previewUrl = isImg ? URL.createObjectURL(f) : null;
+
+      const entry: QueuedClientFile = {
+        localId,
+        file: f,
+        originalBytes: f.size,
+        compressed: false,
+        previewUrl,
+        tusId: null,
+        uploadObj: null,
+        progress: 0,
+        bytesUploaded: 0,
+        status: canCompress ? 'compressing' : 'queued',
+        pageCount: 1,
+        ext: getFileExt(f.name),
+        copies: 1,
+        printMode: 'bw',
+        duplex: false,
+        pageRange: '',
+        paperSize: shop.paperSizes[0] || 'A4',
+      };
+
       setFiles((prev) => [...prev, entry]);
+
+      if (canCompress) {
+        void (async () => {
+          const result = await compressImageForPrint(f);
+          if (removedIdsRef.current.has(localId)) return;
+
+          if (result.file.size > maxFileBytes) {
+            setFiles((prev) =>
+              prev.map((item) =>
+                item.localId === localId
+                  ? {
+                      ...item,
+                      status: 'error',
+                      errorMsg: `Exceeds ${shop.maxFileSizeMb}MB per-file limit.`,
+                    }
+                  : item
+              )
+            );
+            return;
+          }
+
+          setFiles((prev) =>
+            prev.map((item) =>
+              item.localId === localId
+                ? {
+                    ...item,
+                    file: result.file,
+                    compressed: result.compressed,
+                    ext: getFileExt(result.file.name),
+                    status: 'queued',
+                  }
+                : item
+            )
+          );
+        })();
+      }
     }
   }
 
   function removeFile(localId: string) {
+    removedIdsRef.current.add(localId);
+    startedUploadIdsRef.current.delete(localId);
     setFiles((prev) => {
       const target = prev.find((f) => f.localId === localId);
       if (target) {
@@ -356,17 +446,18 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
   }
 
   function handleSelectIdSide(side: 'front' | 'back', fileList: FileList | null) {
-    const file = fileList?.[0];
-    if (!file) return;
+    const rawFile = fileList?.[0];
+    if (!rawFile) return;
     setSubmitError('');
 
-    if (file.size > maxFileBytes) {
+    const canCompress = isCompressiblePhoto(rawFile);
+    if (!canCompress && rawFile.size > maxFileBytes) {
       setSubmitError(`Image exceeds ${shop.maxFileSizeMb}MB limit.`);
       return;
     }
 
     const setter = side === 'front' ? setFrontSide : setBackSide;
-    const previewUrl = URL.createObjectURL(file);
+    const previewUrl = URL.createObjectURL(rawFile);
 
     setter((prev) => {
       if (prev.uploadObj && prev.status === 'uploading') {
@@ -374,23 +465,35 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
       }
       if (prev.previewUrl) URL.revokeObjectURL(prev.previewUrl);
       return {
-        file,
+        file: rawFile,
         previewUrl,
         tusId: null,
         uploadObj: null,
         progress: 0,
-        status: 'uploading',
+        status: canCompress ? 'compressing' : 'uploading',
       };
     });
 
-    const uploadObj = startTusUpload(
-      file,
-      (pct) => setter((prev) => ({ ...prev, progress: pct })),
-      (tusId) => setter((prev) => ({ ...prev, tusId, progress: 100, status: 'ready' })),
-      (msg) => setter((prev) => ({ ...prev, status: 'error', errorMsg: msg }))
-    );
+    void (async () => {
+      const finalFile = canCompress ? (await compressImageForPrint(rawFile)).file : rawFile;
+      if (finalFile.size > maxFileBytes) {
+        setter((prev) => ({
+          ...prev,
+          status: 'error',
+          errorMsg: `Image exceeds ${shop.maxFileSizeMb}MB limit.`,
+        }));
+        return;
+      }
 
-    setter((prev) => ({ ...prev, uploadObj }));
+      const uploadObj = startTusUpload(
+        finalFile,
+        (pct) => setter((prev) => ({ ...prev, status: 'uploading', progress: pct })),
+        (tusId) => setter((prev) => ({ ...prev, tusId, progress: 100, status: 'ready' })),
+        (msg) => setter((prev) => ({ ...prev, status: 'error', errorMsg: msg }))
+      );
+
+      setter((prev) => ({ ...prev, file: finalFile, status: 'uploading', uploadObj }));
+    })();
   }
 
   async function handleSubmitOrder(e: React.FormEvent) {
@@ -402,7 +505,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
     // Handle Add More Files or Resubmit on an existing order
     if ((addMoreMode || resubmitMode) && tracking) {
       const readyFiles = files.filter((f) => f.status === 'ready' && f.tusId);
-      if (files.some((f) => f.status === 'uploading')) {
+      if (files.some((f) => ['compressing', 'queued', 'uploading'].includes(f.status))) {
         setSubmitError('Please wait for all files to finish uploading.');
         return;
       }
@@ -448,7 +551,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
 
     // Standard new order submission
     if (mode === 'standard') {
-      if (files.some((f) => f.status === 'uploading')) {
+      if (files.some((f) => ['compressing', 'queued', 'uploading'].includes(f.status))) {
         setSubmitError('Please wait for all files to finish uploading.');
         return;
       }
@@ -594,6 +697,8 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
 
   function startNewOrder() {
     localStorage.removeItem(storageKey);
+    startedUploadIdsRef.current.clear();
+    removedIdsRef.current.clear();
     setTracking(null);
     setResubmitMode(false);
     setAddMoreMode(false);
@@ -920,13 +1025,13 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                         Tap to Choose Files
                       </p>
                       <p className="mt-1 text-xs text-slate-500">
-                        Supports PDF, JPG, PNG, TIFF, DOCX, XLSX, PPTX (Max {shop.maxFileSizeMb}MB/file, 1GB total)
+                        Supports PDF, JPG, JPEG, PNG, WEBP, TIFF, DOCX, XLSX, PPTX (Max {shop.maxFileSizeMb}MB/file, 1GB total)
                       </p>
                       <input
                         ref={fileInputRef}
                         type="file"
                         multiple
-                        accept=".pdf,.jpg,.jpeg,.png,.docx,.xlsx,.pptx,.tif,.tiff"
+                        accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.xlsx,.pptx,.tif,.tiff,image/jpeg,image/png,image/webp,image/tiff,application/pdf"
                         className="hidden"
                         onChange={(e) => {
                           handleSelectStandardFiles(e.target.files);
@@ -975,9 +1080,19 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                                 </button>
                               </div>
                               <p className="text-xs text-slate-500">
-                                {fmtSize(item.file.size)} •{' '}
+                                {fmtSize(item.file.size)}
+                                {item.compressed && item.originalBytes && item.originalBytes > item.file.size && (
+                                  <span className="ml-1 text-emerald-700 font-medium">
+                                    (optimized from {fmtSize(item.originalBytes)})
+                                  </span>
+                                )}{' '}
+                                •{' '}
                                 {item.status === 'ready'
                                   ? `${item.pageCount} page${item.pageCount > 1 ? 's' : ''}`
+                                  : item.status === 'compressing'
+                                  ? 'Optimizing photo...'
+                                  : item.status === 'queued'
+                                  ? 'Queued...'
                                   : item.status === 'uploading'
                                   ? 'Uploading...'
                                   : 'Error'}
@@ -1292,15 +1407,15 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                               <span className="text-[11px] text-slate-500">JPG / PNG</span>
                             </>
                           )}
-                          {state.status === 'uploading' && (
+                          {(state.status === 'uploading' || state.status === 'compressing') && (
                             <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/85 text-xs font-bold text-blue-700">
                               <Loader2 className="h-5 w-5 animate-spin mb-1" />
-                              {state.progress}%
+                              {state.status === 'compressing' ? 'Optimizing...' : `${state.progress}%`}
                             </div>
                           )}
                           <input
                             type="file"
-                            accept=".jpg,.jpeg,.png,.tif,.tiff"
+                            accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,image/jpeg,image/png,image/webp,image/tiff"
                             className="hidden"
                             onChange={(e) => {
                               handleSelectIdSide(side, e.target.files);

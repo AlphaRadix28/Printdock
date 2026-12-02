@@ -1,14 +1,27 @@
 import { NextResponse } from 'next/server';
-import { getTusPaths, readTusMeta } from '@/lib/tus-store';
+import { z } from 'zod';
+import { getTusPaths, isValidTusId, readTusMeta } from '@/lib/tus-store';
 import { countPdfPages, verifyMagicBytes } from '@/lib/file-processor';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
+
+const inspectSchema = z.object({
+  tusId: z.string().refine(isValidTusId, 'Invalid upload ID'),
+});
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  if (!checkRateLimit(`upload-inspect:${ip}`, 120, 10 * 60 * 1000)) {
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429 });
+  }
+
   try {
-    const { tusId } = (await req.json()) as { tusId?: string };
-    if (!tusId) {
-      return NextResponse.json({ error: 'Missing tusId' }, { status: 400 });
+    const raw = await req.json();
+    const parsed = inspectSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid upload ID' }, { status: 400 });
     }
 
+    const { tusId } = parsed.data;
     const meta = readTusMeta(tusId);
     if (!meta || meta.offset !== meta.uploadLength) {
       return NextResponse.json({ error: 'Upload not finished' }, { status: 400 });

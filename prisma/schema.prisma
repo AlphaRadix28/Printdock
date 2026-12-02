@@ -29,6 +29,7 @@ model Shop {
   maxFileSizeMb     Int?
   maxOrderSizeMb    Int?
   allowedPaperSizes String         @default("[\"A4\",\"Passport Size\",\"A3\",\"A5\",\"Letter\",\"Legal\",\"4x6 Photo\",\"5x7 Photo\",\"Stamp Size\",\"B4\",\"B5\",\"Executive\"]")
+  sessionVersion    Int            @default(1)
   resetToken        String?
   resetTokenExpires DateTime?
   createdAt         DateTime       @default(now())
@@ -125,7 +126,7 @@ model GlobalSetting {
   defaultMaxFileMb  Int      @default(50)
   defaultMaxOrderMb Int      @default(1024)
   adminPhone        String   @default("+91 98765 43210")
-  adminEmail        String   @default("support@printdock.in")
+  adminEmail        String   @default("support@printdock.tech")
   updatedAt         DateTime @updatedAt
 }
 

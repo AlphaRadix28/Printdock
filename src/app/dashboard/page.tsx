@@ -16,7 +16,7 @@ export default async function DashboardPage() {
   if (shop.status !== 'ACTIVE') {
     const settings = await prisma.globalSetting.findUnique({ where: { id: 1 } });
     const phone = settings?.adminPhone || process.env.ADMIN_CONTACT_PHONE || '+91 98765 43210';
-    const email = settings?.adminEmail || process.env.ADMIN_CONTACT_EMAIL || 'support@printdock.in';
+    const email = settings?.adminEmail || process.env.ADMIN_CONTACT_EMAIL || 'support@printdock.tech';
 
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">

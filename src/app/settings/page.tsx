@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, Printer, QrCode, Save, Upload } from 'lucide-react';
 import { PrintdockLogo } from '@/components/PrintdockLogo';
-import { PAPER_SIZE_PRESETS } from '@/lib/shared-constants';
+import { escapeHtml, PAPER_SIZE_PRESETS } from '@/lib/shared-constants';
 import { DarkModeToggle } from '@/components/shopkeeper/DarkModeToggle';
 
 export default function ShopSettingsPage() {
@@ -119,16 +119,29 @@ export default function ShopSettingsPage() {
       setErr('Popups are blocked! Please allow popups for this site in your browser address bar.');
       return;
     }
+    try {
+      w.opener = null;
+    } catch {
+      // ignore
+    }
+    const safeName = escapeHtml(name);
     w.document.write(`
       <html><head><title>Printdock Test Print</title></head>
       <body style="font-family:sans-serif;padding:40px;text-align:center;">
         <h1>Printdock Test Print</h1>
-        <p>Shop: <strong>${name}</strong></p>
+        <p>Shop: <strong>${safeName}</strong></p>
         <p>Your printer &amp; browser print dialog are working properly!</p>
-        <script>window.onload=function(){window.print();}</script>
       </body></html>
     `);
     w.document.close();
+    w.focus();
+    setTimeout(() => {
+      try {
+        w.print();
+      } catch {
+        // ignore
+      }
+    }, 150);
   }
 
   if (loading) {
