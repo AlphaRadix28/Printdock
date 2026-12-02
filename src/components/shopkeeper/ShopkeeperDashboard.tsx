@@ -161,7 +161,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
   const [settingsForm, setSettingsForm] = useState({
     name: initialShop.name,
     cityArea: initialShop.cityArea,
-    posterText: 'Scan QR to Upload & Print Instantly — Auto-Deleted in 30 Mins!',
+    posterText: 'Scan QR to Upload & Print Instantly — Files Deleted Instantly, Zero Data Saved!',
     maxFileSizeMb: 50,
     paperSizes: ['A4', 'Passport Size'] as string[],
     currentPassword: '',
@@ -348,8 +348,14 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
     void fetchOrders();
   }
 
-  function printUrlInNewTab(url: string) {
+  function printUrlInNewTab(url: string, onServed?: () => void) {
     const win = window.open(url, '_blank');
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      onServed?.();
+    };
     if (win) {
       win.addEventListener('load', () => {
         setTimeout(() => {
@@ -359,33 +365,44 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
           } catch {
             // user can still press Ctrl+P in new tab
           }
-        }, 400);
+          done();
+        }, 350);
       });
+      // Fallback in case browser PDF viewer delays/suppresses load event
+      setTimeout(done, 4000);
+    } else {
+      done();
     }
   }
 
   async function handlePrintFile(orderId: string, file: OrderFileDto) {
-    printUrlInNewTab(`/api/files/${file.id}?mode=print`);
-    await fetch(`/api/shop/orders/${orderId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'mark_file_printed', fileId: file.id }),
+    printUrlInNewTab(`/api/files/${file.id}?mode=print`, () => {
+      void (async () => {
+        await fetch(`/api/shop/orders/${orderId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'mark_file_printed', fileId: file.id }),
+        });
+        void fetchOrders();
+      })();
     });
-    void fetchOrders();
   }
 
   async function handlePrintMergedIdCard(order: OrderDto) {
-    printUrlInNewTab(`/api/files/${order.id}?mode=idcard`);
-    for (const f of order.files) {
-      if (f.status !== 'printed') {
-        await fetch(`/api/shop/orders/${order.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'mark_file_printed', fileId: f.id }),
-        });
-      }
-    }
-    void fetchOrders();
+    printUrlInNewTab(`/api/files/${order.id}?mode=idcard`, () => {
+      void (async () => {
+        for (const f of order.files) {
+          if (f.status !== 'printed') {
+            await fetch(`/api/shop/orders/${order.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'mark_file_printed', fileId: f.id }),
+            });
+          }
+        }
+        void fetchOrders();
+      })();
+    });
   }
 
   async function handleDropReorder(targetId: string) {
@@ -993,7 +1010,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
                             {order.status.toUpperCase()} •{' '}
-                            {order.filesDeleted ? 'Files auto-deleted' : 'Auto-deletes in 30m'}
+                            {order.filesDeleted ? 'Files cleared from storage' : 'Auto-clears on print'}
                           </p>
                         </div>
                       </div>
@@ -1079,8 +1096,8 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
               {selectedOrder.filesDeleted && (
                 <div className="rounded-xl bg-slate-100 dark:bg-slate-800 p-3.5 text-xs text-slate-600 dark:text-slate-300">
-                  Original files were automatically wiped after the 30-minute privacy timer.
-                  Thumbnails remain for reference.
+                  Files were instantly deleted from server storage after printing to protect
+                  privacy and keep disk space free. Thumbnails remain for reference.
                 </div>
               )}
 
@@ -1735,7 +1752,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                             <strong>How to Print:</strong><br/>
                             1. Open your phone camera &amp; scan the QR code above.<br/>
                             2. Select your PDF, Photo, Word/Excel file, or 2-in-1 ID Card.<br/>
-                            3. Tap Send — your files auto-delete 30 minutes after printing!
+                            3. Tap Send — files are deleted instantly, zero data saved!
                           </div>
                           <p style="margin-top:16px;font-size:12px;font-family:monospace;color:#64748b;">${qrData.shopUrl}</p>
                         </div>

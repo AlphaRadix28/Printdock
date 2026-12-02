@@ -630,7 +630,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
           </p>
           <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-400/20 px-3 py-1 text-[11px] font-medium text-emerald-100 ring-1 ring-emerald-300/30">
             <ShieldCheck className="h-3.5 w-3.5" />
-            Files auto-deleted 30 min after printing. Never shared.
+            Files are instantly deleted once printed. Never shared.
           </div>
         </div>
       </div>

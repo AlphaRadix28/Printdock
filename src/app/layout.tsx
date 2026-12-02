@@ -4,7 +4,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'Printdock — Fast & Private Print Queue for Print Shops',
   description:
-    'Send documents & ID cards directly to your print shop queue via QR code. Auto-deleted 30 minutes after printing.',
+    'Send documents & ID cards directly to your print shop queue via QR code. Files deleted instantly — zero data saved, full privacy.',
 };
 
 export default function RootLayout({

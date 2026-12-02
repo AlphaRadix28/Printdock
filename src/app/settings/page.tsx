@@ -326,7 +326,7 @@ export default function ShopSettingsPage() {
               <p className="font-bold">How to Print:</p>
               <p>1. Open your phone camera &amp; scan the QR code above.</p>
               <p>2. Select your PDF, Photo, Word/Excel file, or 2-in-1 ID Card.</p>
-              <p>3. Tap Send — your files auto-delete 30 minutes after printing!</p>
+              <p>3. Tap Send — files are deleted instantly, zero data saved!</p>
             </div>
             <p className="mt-4 text-xs font-mono text-slate-500">
               {qrData?.shopUrl || `/shop/${slug}`}

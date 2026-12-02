@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { getAuthenticatedShop } from '@/lib/auth';
-import { RETENTION_MS } from '@/lib/constants';
+import { FILES_DIR, RETENTION_MS } from '@/lib/constants';
+import { safeDeleteFile } from '@/lib/file-processor';
 import { upsertTrackingStatus } from '@/lib/tracking-db';
 import { recordOrderStatusChangeInSummary } from '@/lib/daily-summary';
 import { getIstDateString } from '@/lib/time';
@@ -62,16 +63,32 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     }
 
     if (action === 'mark_done') {
-      const deleteAt = new Date(now.getTime() + RETENTION_MS.DELETE_AFTER_DONE_OR_REJECT);
-      await prisma.printOrder.update({
-        where: { id: order.id },
-        data: {
-          status: 'done',
-          isRead: true,
-          openedAt: order.openedAt ?? now,
-          deleteFilesAt: deleteAt,
-        },
-      });
+      // Instantly delete all remaining files from server storage when order is completed
+      for (const f of order.files) {
+        safeDeleteFile(FILES_DIR, f.storedName);
+        if (f.printableName && f.printableName !== f.storedName) {
+          safeDeleteFile(FILES_DIR, f.printableName);
+        }
+      }
+      safeDeleteFile(FILES_DIR, order.idCardMergedPdf);
+
+      await prisma.$transaction([
+        prisma.orderFile.updateMany({
+          where: { orderId: order.id },
+          data: { isDeleted: true },
+        }),
+        prisma.printOrder.update({
+          where: { id: order.id },
+          data: {
+            status: 'done',
+            isRead: true,
+            openedAt: order.openedAt ?? now,
+            filesDeleted: true,
+            deleteFilesAt: now,
+          },
+        }),
+      ]);
+
       await recordOrderStatusChangeInSummary({
         shopId: shop.id,
         dateIst: getIstDateString(order.createdAt),
@@ -89,7 +106,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
           fileCount: order.files.length,
         });
       }
-      return NextResponse.json({ ok: true, status: 'done', deleteFilesAt: deleteAt });
+      return NextResponse.json({ ok: true, status: 'done', filesDeleted: true });
     }
 
     if (action === 'reject_order') {
@@ -129,9 +146,22 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
       if (!fileId) {
         return NextResponse.json({ error: 'Missing fileId' }, { status: 400 });
       }
+      const targetFile = order.files.find((f) => f.id === fileId);
+      if (targetFile) {
+        // Instantly delete the printed file & converted PDF from server disk to free space immediately
+        safeDeleteFile(FILES_DIR, targetFile.storedName);
+        if (
+          targetFile.printableName &&
+          targetFile.printableName !== targetFile.storedName &&
+          targetFile.printableName !== order.idCardMergedPdf
+        ) {
+          safeDeleteFile(FILES_DIR, targetFile.printableName);
+        }
+      }
+
       await prisma.orderFile.updateMany({
         where: { id: fileId, orderId: order.id },
-        data: { status: 'printed', printedAt: now },
+        data: { status: 'printed', printedAt: now, isDeleted: true },
       });
 
       const refreshedFiles = await prisma.orderFile.findMany({ where: { orderId: order.id } });
@@ -145,11 +175,11 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
         openedAt: order.openedAt ?? now,
       };
 
-      // Start 30-minute timer as soon as the last active file in the order is printed!
-      if (allPrinted && !order.deleteFilesAt) {
-        updateOrderData.deleteFilesAt = new Date(
-          now.getTime() + RETENTION_MS.DELETE_AFTER_DONE_OR_REJECT
-        );
+      // When all files are printed, also remove merged ID card PDF & mark order files cleared
+      if (allPrinted) {
+        safeDeleteFile(FILES_DIR, order.idCardMergedPdf);
+        updateOrderData.filesDeleted = true;
+        updateOrderData.deleteFilesAt = now;
       }
 
       const updatedOrder = await prisma.printOrder.update({

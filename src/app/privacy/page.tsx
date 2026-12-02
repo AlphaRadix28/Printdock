@@ -24,12 +24,11 @@ export default function PrivacyPage() {
               Customers do not create accounts, and phone numbers or emails are never required to
               submit a print order. Your name field is completely optional.
             </p>
-            <h2 className="text-base font-semibold text-slate-900 pt-2">2. Strict 30-Minute File Wipe</h2>
+            <h2 className="text-base font-semibold text-slate-900 pt-2">2. Instant File Deletion &amp; Zero Storage</h2>
             <p>
               Full-resolution PDFs, Word/Excel/PPT files, and ID card photos are permanently erased
-              from storage exactly 30 minutes after the shopkeeper finishes printing or rejects the
-              order. Unopened orders are auto-rejected after 2 hours, and abandoned files are deleted
-              within 12 hours.
+              from storage instantly once the shopkeeper finishes printing or rejects the order.
+              No customer data is permanently kept on our servers.
             </p>
             <h2 className="text-base font-semibold text-slate-900 pt-2">3. Ephemeral Status Tracking</h2>
             <p>

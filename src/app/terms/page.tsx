@@ -25,11 +25,10 @@ export default function TermsPage() {
               Printdock acts purely as a temporary document transfer tool and does not review, sell,
               or permanently archive customer documents.
             </p>
-            <h2 className="text-base font-semibold text-slate-900 pt-2">2. Automatic File Deletion</h2>
+            <h2 className="text-base font-semibold text-slate-900 pt-2">2. Instant File Deletion &amp; Full Privacy</h2>
             <p>
-              Uploaded documents and ID card photos are automatically deleted from server disk
-              storage 30 minutes after the order is printed or rejected, and unprinted orders expire
-              within 12 hours.
+              Uploaded documents and ID card photos are automatically and instantly deleted from server
+              storage once the order is printed or rejected. No customer documents are retained.
             </p>
             <h2 className="text-base font-semibold text-slate-900 pt-2">3. Acceptable Use</h2>
             <p>
