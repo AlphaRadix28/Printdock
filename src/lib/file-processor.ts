@@ -15,6 +15,7 @@ import {
   THUMBS_DIR,
   TUS_DIR,
 } from './constants';
+import { escapeHtml } from './shared-constants';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,14 +27,20 @@ export function ensureStorageDirs() {
   }
 }
 
+export function extractFileExtension(filename: string): string {
+  const clean = (filename || '').trim();
+  const lastDot = clean.lastIndexOf('.');
+  if (lastDot !== -1 && lastDot < clean.length - 1) {
+    return clean.slice(lastDot + 1).toLowerCase();
+  }
+  return '';
+}
+
 export async function verifyMagicBytes(
   filePath: string,
   originalName: string
 ): Promise<{ valid: boolean; ext: string; mime: string; error?: string }> {
-  const ext = path.extname(originalName).replace('.', '').toLowerCase();
-  if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
-    return { valid: false, ext, mime: '', error: `File extension .${ext || '?'} is not allowed` };
-  }
+  let ext = extractFileExtension(originalName);
 
   const fdHead = fs.openSync(filePath, 'r');
   let detected: Awaited<ReturnType<typeof fileTypeFromBuffer>>;
@@ -45,6 +52,20 @@ export async function verifyMagicBytes(
   } finally {
     fs.closeSync(fdHead);
   }
+
+  // Fallback for files without extension or dotfiles (.jpeg, .png, etc.) based on magic bytes
+  if ((!ext || !ALLOWED_EXTENSIONS.has(ext)) && detected) {
+    if (detected.mime === 'image/jpeg') ext = 'jpeg';
+    else if (detected.mime === 'image/png') ext = 'png';
+    else if (detected.mime === 'image/webp') ext = 'webp';
+    else if (detected.mime === 'application/pdf') ext = 'pdf';
+    else if (detected.mime === 'image/tiff') ext = 'tiff';
+  }
+
+  if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
+    return { valid: false, ext, mime: '', error: `File extension .${ext || '?'} is not allowed` };
+  }
+
   if (!detected) {
     return { valid: false, ext, mime: '', error: 'Could not verify file signature' };
   }
@@ -52,14 +73,13 @@ export async function verifyMagicBytes(
   if (ext === 'pdf' && detected.mime === 'application/pdf') {
     return { valid: true, ext: 'pdf', mime: 'application/pdf' };
   }
-  if ((ext === 'jpg' || ext === 'jpeg') && detected.mime === 'image/jpeg') {
-    return { valid: true, ext: 'jpg', mime: 'image/jpeg' };
-  }
-  if (ext === 'png' && detected.mime === 'image/png') {
-    return { valid: true, ext: 'png', mime: 'image/png' };
-  }
-  if ((ext === 'tif' || ext === 'tiff') && detected.mime === 'image/tiff') {
-    return { valid: true, ext: 'tiff', mime: 'image/tiff' };
+
+  // Allow valid image signatures cleanly across image extensions (handles phone-renamed .jpeg/.webp/.png)
+  if (IMAGE_EXTENSIONS.has(ext)) {
+    if (detected.mime === 'image/jpeg') return { valid: true, ext: 'jpg', mime: 'image/jpeg' };
+    if (detected.mime === 'image/png') return { valid: true, ext: 'png', mime: 'image/png' };
+    if (detected.mime === 'image/webp') return { valid: true, ext: 'webp', mime: 'image/webp' };
+    if (detected.mime === 'image/tiff') return { valid: true, ext: 'tiff', mime: 'image/tiff' };
   }
 
   if (OFFICE_EXTENSIONS.has(ext)) {
@@ -160,7 +180,7 @@ export async function createThumbnail(
 
   try {
     if (IMAGE_EXTENSIONS.has(ext)) {
-      await sharp(filePath)
+      await sharp(filePath, { limitInputPixels: 40_000_000 })
         .rotate()
         .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: 75 })
@@ -169,9 +189,9 @@ export async function createThumbnail(
     }
 
     // Generate clean badge thumbnail for PDF & Office documents
-    const label = ext.toUpperCase();
+    const label = escapeHtml(ext.toUpperCase());
     const bgColor = ext === 'pdf' ? '#DC2626' : ext === 'xlsx' ? '#16A34A' : ext === 'pptx' ? '#EA580C' : '#2563EB';
-    const shortName = originalName.slice(0, 18).replace(/[<>&'"]/g, '');
+    const shortName = escapeHtml(originalName.slice(0, 18));
     const svg = `
       <svg width="240" height="180" xmlns="http://www.w3.org/2000/svg">
         <rect width="240" height="180" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="2"/>
@@ -202,7 +222,9 @@ export async function generateIdCardA4Pdf(params: {
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
 
   const processSide = async (imgPath: string) => {
-    let pipeline = sharp(imgPath).rotate().resize(1000, 650, { fit: 'inside', withoutEnlargement: true });
+    let pipeline = sharp(imgPath, { limitInputPixels: 40_000_000 })
+      .rotate()
+      .resize(1000, 650, { fit: 'inside', withoutEnlargement: true });
     if (params.printMode === 'bw') {
       pipeline = pipeline.grayscale();
     }

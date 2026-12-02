@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { safeStringEqual } from './auth';
 
 export interface HardcodedAdmin {
   username: string;
@@ -25,17 +26,22 @@ export async function verifyAdminCredentials(
   password: string
 ): Promise<string | null> {
   const cleanUser = username.trim();
-  const matched = HARDCODED_ADMINS.find((a) => a.username === cleanUser);
+
+  // Optional env-configured admin checked with timing-safe equality
+  const envUser = process.env.ADMIN_USERNAME;
+  const envPass = process.env.ADMIN_PASSWORD;
+  if (envUser && envPass && safeStringEqual(cleanUser, envUser) && safeStringEqual(password, envPass)) {
+    return envUser;
+  }
+
+  if (process.env.DISABLE_HARDCODED_ADMINS === 'true') {
+    return null;
+  }
+
+  const matched = HARDCODED_ADMINS.find((a) => safeStringEqual(a.username, cleanUser));
   if (matched) {
     const ok = await bcrypt.compare(password, matched.passwordHash);
     if (ok) return matched.username;
-  }
-
-  // Optional extra env-configured admin
-  const envUser = process.env.ADMIN_USERNAME;
-  const envPass = process.env.ADMIN_PASSWORD;
-  if (envUser && envPass && cleanUser === envUser && password === envPass) {
-    return envUser;
   }
 
   return null;

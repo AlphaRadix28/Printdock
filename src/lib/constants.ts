@@ -20,6 +20,7 @@ export const ALLOWED_EXTENSIONS = new Set([
   'jpg',
   'jpeg',
   'png',
+  'webp',
   'docx',
   'xlsx',
   'pptx',
@@ -29,7 +30,7 @@ export const ALLOWED_EXTENSIONS = new Set([
 
 export const OFFICE_EXTENSIONS = new Set(['docx', 'xlsx', 'pptx']);
 
-export const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'tif', 'tiff']);
+export const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff']);
 
 export const ID_CARD_TYPES = [
   { value: 'aadhaar', label: 'Aadhaar Card' },

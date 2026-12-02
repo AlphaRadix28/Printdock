@@ -5,9 +5,28 @@ import { prisma } from './db';
 
 const SESSION_COOKIE = 'printdock_session';
 const ADMIN_COOKIE = 'printdock_admin';
+const KNOWN_PLACEHOLDER_SECRETS = new Set([
+  'printdock-dev-secret-change-in-production-32chars',
+  'change-this-to-a-random-64-char-secret',
+]);
+
+export function safeStringEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
 
 function getSecret(): string {
-  return process.env.SESSION_SECRET || 'printdock-dev-secret-change-in-production-32chars';
+  const secret = (process.env.SESSION_SECRET || '').trim();
+  const isBuild = process.env.NEXT_PHASE === 'phase-production-build';
+  if (process.env.NODE_ENV === 'production' && !isBuild) {
+    if (secret.length < 32 || KNOWN_PLACEHOLDER_SECRETS.has(secret)) {
+      throw new Error(
+        'SECURITY ERROR: SESSION_SECRET must be set to a unique random 32+ character string in production.'
+      );
+    }
+  }
+  return secret || 'printdock-dev-secret-change-in-production-32chars';
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -25,8 +44,10 @@ function signPayload(payload: object): string {
 }
 
 function verifyToken<T>(token: string | undefined): T | null {
-  if (!token || !token.includes('.')) return null;
-  const [encoded, sig] = token.split('.');
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
   const expectedSig = crypto.createHmac('sha256', getSecret()).update(encoded).digest('base64url');
   const sigBuf = Buffer.from(sig);
@@ -38,16 +59,26 @@ function verifyToken<T>(token: string | undefined): T | null {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as T & {
       exp?: number;
     };
-    if (parsed.exp && Date.now() > parsed.exp) return null;
+    if (!parsed.exp || Date.now() > parsed.exp) return null;
     return parsed;
   } catch {
     return null;
   }
 }
 
-export function createShopSessionCookie(shopId: number) {
+function shouldUseSecureCookie(): boolean {
+  if (process.env.NODE_ENV !== 'production') return false;
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || '';
+  if (appUrl.startsWith('http://localhost') || appUrl.startsWith('http://127.0.0.1')) {
+    return false;
+  }
+  return true;
+}
+
+export function createShopSessionCookie(shopId: number, sessionVersion = 1) {
   const token = signPayload({
     shopId,
+    v: sessionVersion,
     exp: Date.now() + 30 * 24 * 60 * 60 * 1000, // 30 days (multi-PC friendly)
   });
   return {
@@ -55,39 +86,41 @@ export function createShopSessionCookie(shopId: number) {
     value: token,
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production',
+    secure: shouldUseSecureCookie(),
     path: '/',
     maxAge: 30 * 24 * 60 * 60,
   };
 }
 
 export function createAdminSessionCookie(username = 'admin') {
+  const maxAgeSec = 12 * 60 * 60; // 12 hours
   const token = signPayload({
     role: 'admin',
     username,
-    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    exp: Date.now() + maxAgeSec * 1000,
   });
   return {
     name: ADMIN_COOKIE,
     value: token,
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production',
+    secure: shouldUseSecureCookie(),
     path: '/',
-    maxAge: 7 * 24 * 60 * 60,
+    maxAge: maxAgeSec,
   };
 }
 
 export async function getAuthenticatedShop() {
   const cookieStore = cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
-  const payload = verifyToken<{ shopId: number }>(token);
+  const payload = verifyToken<{ shopId: number; v?: number }>(token);
   if (!payload?.shopId) return null;
 
   const shop = await prisma.shop.findUnique({
     where: { id: payload.shopId },
   });
   if (!shop) return null;
+  if (payload.v !== shop.sessionVersion) return null;
   return shop;
 }
 
