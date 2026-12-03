@@ -39,7 +39,7 @@ export default function ForgotPasswordPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-center px-4 py-10">
+    <div className="min-h-screen surface-light bg-slate-50 flex flex-col justify-center px-4 py-10">
       <div className="mx-auto w-full max-w-md">
         <div className="mb-6 text-center">
           <Link href="/" className="inline-block">
@@ -80,7 +80,7 @@ export default function ForgotPasswordPage() {
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   placeholder="shop@example.com or +91 98..."
-                  className="w-full min-h-[48px] rounded-xl border border-slate-300 px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
               <button

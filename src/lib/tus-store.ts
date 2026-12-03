@@ -17,7 +17,8 @@ export function sanitizeTusFilename(rawName: string): string {
 
 export function getRequestOrigin(req: Request): string {
   const url = new URL(req.url);
-  const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host');
+  const forwardedHost =
+    req.headers.get('x-forwarded-host')?.split(',')[0].trim() || req.headers.get('host');
   let proto = req.headers.get('x-forwarded-proto')?.split(',')[0].trim();
   if (!proto) {
     const cfVisitor = req.headers.get('cf-visitor');

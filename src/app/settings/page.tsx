@@ -159,7 +159,7 @@ export default function ShopSettingsPage() {
             >
               <ArrowLeft className="h-4 w-4" /> Dashboard
             </Link>
-            <PrintdockLogo size={28} />
+            <PrintdockLogo size={28} adaptiveDark />
           </div>
           <div className="flex items-center gap-2">
             <button

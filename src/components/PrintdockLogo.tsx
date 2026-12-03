@@ -4,10 +4,12 @@ export function PrintdockLogo({
   size = 36,
   showText = true,
   inverted = false,
+  adaptiveDark = false,
 }: {
   size?: number;
   showText?: boolean;
   inverted?: boolean;
+  adaptiveDark?: boolean;
 }) {
   return (
     <span className="inline-flex items-center gap-2.5 select-none">
@@ -58,10 +60,25 @@ export function PrintdockLogo({
       {showText && (
         <span
           className={`font-bold tracking-tight text-xl ${
-            inverted ? 'text-white' : 'text-slate-900 dark:text-white'
+            inverted
+              ? 'text-white'
+              : adaptiveDark
+              ? 'text-slate-900 dark:text-white'
+              : 'text-slate-900'
           }`}
         >
-          Print<span className={inverted ? 'text-blue-200' : 'text-blue-600 dark:text-blue-400'}>dock</span>
+          Print
+          <span
+            className={
+              inverted
+                ? 'text-blue-200'
+                : adaptiveDark
+                ? 'text-blue-600 dark:text-blue-400'
+                : 'text-blue-600'
+            }
+          >
+            dock
+          </span>
         </span>
       )}
     </span>

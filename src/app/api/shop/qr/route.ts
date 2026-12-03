@@ -9,7 +9,9 @@ export async function GET(req: Request) {
   }
 
   const reqUrl = new URL(req.url);
-  const forwardedHost = req.headers.get('x-forwarded-host') || req.headers.get('host');
+  const hasProxyHost = Boolean(req.headers.get('x-forwarded-host') || req.headers.get('cf-visitor'));
+  const forwardedHost =
+    req.headers.get('x-forwarded-host')?.split(',')[0].trim() || req.headers.get('host');
   let proto = req.headers.get('x-forwarded-proto')?.split(',')[0].trim();
   if (!proto) {
     const cfVisitor = req.headers.get('cf-visitor');
@@ -18,7 +20,13 @@ export async function GET(req: Request) {
   const detectedOrigin = forwardedHost
     ? `${proto || reqUrl.protocol.replace(':', '')}://${forwardedHost}`
     : reqUrl.origin;
-  const origin = process.env.NEXT_PUBLIC_APP_URL || detectedOrigin;
+  const configuredAppUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  const isInternalHost =
+    !forwardedHost || /^(0\.0\.0\.0|127\.0\.0\.1|localhost)(:3000)?$/i.test(forwardedHost);
+  const origin =
+    !hasProxyHost && isInternalHost && configuredAppUrl && configuredAppUrl !== 'http://localhost:3000'
+      ? configuredAppUrl
+      : detectedOrigin;
   const shopUrl = `${origin.replace(/\/$/, '')}/shop/${shop.slug}`;
 
   // Plain black & white QR for maximum scanning reliability

@@ -4,7 +4,7 @@ import { PrintdockLogo } from '@/components/PrintdockLogo';
 
 export default function NotFoundPage() {
   return (
-    <div className="min-h-screen ambient-mesh dither-grain flex flex-col justify-between px-4 py-8">
+    <div className="min-h-screen surface-light ambient-mesh dither-grain flex flex-col justify-between px-4 py-8">
       <header className="relative z-10 mx-auto w-full max-w-5xl flex items-center justify-between">
         <Link href="/">
           <PrintdockLogo />

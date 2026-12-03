@@ -764,7 +764,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Link href="/dashboard">
-              <PrintdockLogo size={32} />
+              <PrintdockLogo size={32} adaptiveDark />
             </Link>
             <div className="hidden sm:block border-l border-slate-200 dark:border-slate-700 pl-3">
               <p className="text-sm font-bold leading-tight">{shop.name}</p>
@@ -1711,7 +1711,13 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                   </p>
                   <p className="text-slate-600 dark:text-slate-400">
                     {shopDetails?.email ? `${shopDetails.email}` : 'Loading account...'}
-                    {shopDetails?.phone ? ` • +91 ${shopDetails.phone}` : ''}
+                    {shopDetails?.phone
+                      ? ` • ${
+                          shopDetails.phone.trim().startsWith('+')
+                            ? shopDetails.phone.trim()
+                            : `+91 ${shopDetails.phone.trim()}`
+                        }`
+                      : ''}
                   </p>
                   <p className="text-slate-500 dark:text-slate-400">
                     Limits: <strong>{settingsForm.maxFileSizeMb} MB/file</strong> •{' '}

@@ -20,7 +20,7 @@ import { InteractivePrintDemo } from '@/components/home/InteractivePrintDemo';
 
 export default function HomePage() {
   return (
-    <div className="min-h-screen ambient-mesh dither-grain text-slate-900">
+    <div className="min-h-screen surface-light ambient-mesh dither-grain text-slate-900">
       {/* Floating Translucent Pill Header */}
       <div className="sticky top-0 z-30 px-3 pt-3 sm:px-6">
         <header className="glass-panel mx-auto flex max-w-6xl items-center justify-between rounded-2xl px-4 py-2.5 sm:px-5">

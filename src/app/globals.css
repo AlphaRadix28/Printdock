@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --brand-accent-light: #2563eb;
   --brand-accent-dark: #60a5fa;
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
@@ -11,20 +11,14 @@
   accent-color: var(--brand-accent-light);
 }
 
-:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+.dark {
   color-scheme: dark;
   accent-color: var(--brand-accent-dark);
 }
 
-:root:has(> head > meta[name="color-scheme"][content="light"]) {
+.surface-light {
   color-scheme: light;
   accent-color: var(--brand-accent-light);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) {
-    accent-color: var(--brand-accent-dark);
-  }
 }
 
 /* Frosted translucent glass surfaces with specular hairline borders */

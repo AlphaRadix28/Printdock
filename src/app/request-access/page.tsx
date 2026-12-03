@@ -194,7 +194,7 @@ export default function RequestAccessPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-10">
+    <div className="min-h-screen surface-light bg-slate-50 px-4 py-10">
       <div className="mx-auto max-w-lg">
         <div className="mb-6 text-center">
           <Link href="/" className="inline-block">
@@ -299,7 +299,7 @@ export default function RequestAccessPage() {
                   className={`w-full min-h-[48px] rounded-xl border px-3.5 text-base text-slate-900 focus:outline-none ${
                     fieldErrors.ownerName && touched.ownerName
                       ? 'border-red-500 bg-red-50/40'
-                      : 'border-slate-300 focus:border-blue-600'
+                      : 'border-slate-300 bg-white focus:border-blue-600'
                   }`}
                 />
                 {fieldErrors.ownerName && touched.ownerName && (
@@ -328,7 +328,7 @@ export default function RequestAccessPage() {
                   className={`w-full min-h-[48px] rounded-xl border px-3.5 text-base text-slate-900 focus:outline-none ${
                     fieldErrors.shopName && touched.shopName
                       ? 'border-red-500 bg-red-50/40'
-                      : 'border-slate-300 focus:border-blue-600'
+                      : 'border-slate-300 bg-white focus:border-blue-600'
                   }`}
                 />
                 {fieldErrors.shopName && touched.shopName && (
@@ -361,7 +361,7 @@ export default function RequestAccessPage() {
                   className={`w-full min-h-[48px] rounded-xl border px-3.5 text-base text-slate-900 focus:outline-none ${
                     fieldErrors.email && touched.email
                       ? 'border-red-500 bg-red-50/40'
-                      : 'border-slate-300 focus:border-blue-600'
+                      : 'border-slate-300 bg-white focus:border-blue-600'
                   }`}
                 />
                 {fieldErrors.email && touched.email && (
@@ -447,7 +447,7 @@ export default function RequestAccessPage() {
                     className={`w-full min-h-[48px] rounded-xl border px-3.5 pr-11 text-base text-slate-900 focus:outline-none ${
                       fieldErrors.password && touched.password
                         ? 'border-red-500 bg-red-50/40'
-                        : 'border-slate-300 focus:border-blue-600'
+                        : 'border-slate-300 bg-white focus:border-blue-600'
                     }`}
                   />
                   <button
@@ -526,7 +526,7 @@ export default function RequestAccessPage() {
                   className={`w-full min-h-[48px] rounded-xl border px-3.5 text-base text-slate-900 focus:outline-none ${
                     fieldErrors.address && touched.address
                       ? 'border-red-500 bg-red-50/40'
-                      : 'border-slate-300 focus:border-blue-600'
+                      : 'border-slate-300 bg-white focus:border-blue-600'
                   }`}
                 />
                 {fieldErrors.address && touched.address && (
@@ -556,7 +556,7 @@ export default function RequestAccessPage() {
                     className={`w-full min-h-[48px] rounded-xl border px-3.5 text-base text-slate-900 focus:outline-none ${
                       fieldErrors.area && touched.area
                         ? 'border-red-500 bg-red-50/40'
-                        : 'border-slate-300 focus:border-blue-600'
+                        : 'border-slate-300 bg-white focus:border-blue-600'
                     }`}
                   />
                   {fieldErrors.area && touched.area && (
@@ -586,7 +586,7 @@ export default function RequestAccessPage() {
                     className={`w-full min-h-[48px] rounded-xl border px-3.5 text-base text-slate-900 focus:outline-none ${
                       fieldErrors.city && touched.city
                         ? 'border-red-500 bg-red-50/40'
-                        : 'border-slate-300 focus:border-blue-600'
+                        : 'border-slate-300 bg-white focus:border-blue-600'
                     }`}
                   />
                   {fieldErrors.city && touched.city && (
@@ -616,7 +616,7 @@ export default function RequestAccessPage() {
                     className={`w-full min-h-[48px] rounded-xl border bg-white px-3.5 text-base text-slate-900 focus:outline-none ${
                       fieldErrors.state && touched.state
                         ? 'border-red-500 bg-red-50/40'
-                        : 'border-slate-300 focus:border-blue-600'
+                        : 'border-slate-300 bg-white focus:border-blue-600'
                     }`}
                   >
                     <option value="">Select State</option>
@@ -660,7 +660,7 @@ export default function RequestAccessPage() {
                     className={`w-full min-h-[48px] rounded-xl border px-3.5 text-base text-slate-900 focus:outline-none ${
                       fieldErrors.pincode && touched.pincode
                         ? 'border-red-500 bg-red-50/40'
-                        : 'border-slate-300 focus:border-blue-600'
+                        : 'border-slate-300 bg-white focus:border-blue-600'
                     }`}
                   />
                   {fieldErrors.pincode && touched.pincode && (

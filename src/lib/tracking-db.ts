@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TRACKING_DB_PATH, RETENTION_MS } from './constants';
@@ -16,12 +15,42 @@ export interface TrackingRecord {
   purge_at: number;
 }
 
+interface SqliteStatementLike {
+  get: (...params: unknown[]) => unknown;
+  run: (...params: unknown[]) => { changes?: number | bigint };
+}
+
+interface SqliteDatabaseLike {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => SqliteStatementLike;
+}
+
+function openSqliteDatabase(dbPath: string): SqliteDatabaseLike {
+  // Prefer Node's built-in node:sqlite (Node >= 22.5 / Node 24) to avoid native addon V8 isolate hooks
+  const getBuiltin = (
+    process as unknown as {
+      getBuiltinModule?: (name: string) => {
+        DatabaseSync?: new (location: string) => SqliteDatabaseLike;
+      };
+    }
+  ).getBuiltinModule;
+  const builtinSqlite = getBuiltin?.('node:sqlite');
+  if (builtinSqlite?.DatabaseSync) {
+    return new builtinSqlite.DatabaseSync(dbPath);
+  }
+
+  // Fallback for Node 20 runners (e.g. Dockerfile): lazy-require better-sqlite3 only when needed
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const BetterSqlite3 = require('better-sqlite3') as new (location: string) => SqliteDatabaseLike;
+  return new BetterSqlite3(dbPath);
+}
+
 const globalForTracking = globalThis as unknown as {
-  trackingDb?: Database.Database;
+  trackingDb?: SqliteDatabaseLike;
   lastPurgeAt?: number;
 };
 
-function getTrackingDb(): Database.Database {
+function getTrackingDb(): SqliteDatabaseLike {
   if (globalForTracking.trackingDb) return globalForTracking.trackingDb;
 
   const dir = path.dirname(TRACKING_DB_PATH);
@@ -29,10 +58,12 @@ function getTrackingDb(): Database.Database {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const db = new Database(TRACKING_DB_PATH);
-  db.pragma('journal_mode = WAL');
-  db.pragma('synchronous = NORMAL');
-  db.pragma('busy_timeout = 3000');
+  const db = openSqliteDatabase(TRACKING_DB_PATH);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 3000;
+  `);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS order_tracking (
@@ -117,7 +148,7 @@ export function getTrackingStatus(trackingToken: string): TrackingRecord | null 
     return null;
   }
 
-  return row;
+  return { ...row };
 }
 
 export function purgeExpiredTracking(forceAll = false): number {
@@ -130,7 +161,7 @@ export function purgeExpiredTracking(forceAll = false): number {
       'last_full_purge',
       String(now)
     );
-    return info.changes;
+    return Number(info.changes ?? 0);
   }
 
   const lastMeta = db
@@ -145,9 +176,9 @@ export function purgeExpiredTracking(forceAll = false): number {
       'last_full_purge',
       String(now)
     );
-    return info.changes;
+    return Number(info.changes ?? 0);
   }
 
   const info = db.prepare('DELETE FROM order_tracking WHERE purge_at <= ?').run(now);
-  return info.changes;
+  return Number(info.changes ?? 0);
 }

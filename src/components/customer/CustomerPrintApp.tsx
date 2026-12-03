@@ -117,6 +117,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
   const [isDragging, setIsDragging] = useState(false);
   const startedUploadIdsRef = useRef<Set<string>>(new Set());
   const removedIdsRef = useRef<Set<string>>(new Set());
+  const idSideSeqRef = useRef<{ front: number; back: number }>({ front: 0, back: 0 });
 
   // ID Card 2-in-1 state
   const [idCardType, setIdCardType] = useState('aadhaar');
@@ -380,14 +381,19 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
     }
   }, [files, startTusUpload]);
 
-  function handleSelectStandardFiles(selectedList: FileList | null) {
-    if (!selectedList || selectedList.length === 0) return;
+  function handleSelectStandardFiles(selectedList: FileList | File[] | null) {
+    if (!selectedList) return;
+    const incoming = Array.isArray(selectedList) ? selectedList : Array.from(selectedList);
+    if (incoming.length === 0) return;
     setSubmitError('');
 
-    const incoming = Array.from(selectedList);
     let runningBytes = totalSelectedBytes;
 
     for (const f of incoming) {
+      if (f.size <= 0) {
+        setSubmitError(`"${f.name}" is empty (0 bytes) and cannot be printed.`);
+        continue;
+      }
       const canCompress = isCompressiblePhoto(f);
       if (!canCompress && f.size > maxFileBytes) {
         setSubmitError(`"${f.name}" exceeds ${shop.maxFileSizeMb}MB per-file limit.`);
@@ -427,7 +433,12 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
 
       if (canCompress) {
         void (async () => {
-          const result = await compressImageForPrint(f);
+          let result = { file: f, compressed: false };
+          try {
+            result = await compressImageForPrint(f);
+          } catch {
+            result = { file: f, compressed: false };
+          }
           if (removedIdsRef.current.has(localId)) return;
 
           if (result.file.size > maxFileBytes) {
@@ -463,6 +474,26 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
     }
   }
 
+  function retryStandardFile(localId: string) {
+    startedUploadIdsRef.current.delete(localId);
+    setSubmitError('');
+    setFiles((prev) =>
+      prev.map((item) =>
+        item.localId === localId
+          ? {
+              ...item,
+              status: 'queued',
+              progress: 0,
+              bytesUploaded: 0,
+              errorMsg: undefined,
+              tusId: null,
+              uploadObj: null,
+            }
+          : item
+      )
+    );
+  }
+
   function removeFile(localId: string) {
     removedIdsRef.current.add(localId);
     startedUploadIdsRef.current.delete(localId);
@@ -483,10 +514,16 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
     });
   }
 
-  function handleSelectIdSide(side: 'front' | 'back', fileList: FileList | null) {
-    const rawFile = fileList?.[0];
+  function handleSelectIdSide(side: 'front' | 'back', fileInput: FileList | File | null) {
+    const rawFile =
+      fileInput instanceof File ? fileInput : fileInput ? fileInput[0] : undefined;
     if (!rawFile) return;
     setSubmitError('');
+
+    if (rawFile.size <= 0) {
+      setSubmitError(`"${rawFile.name}" is empty (0 bytes) and cannot be uploaded.`);
+      return;
+    }
 
     const canCompress = isCompressiblePhoto(rawFile);
     if (!canCompress && rawFile.size > maxFileBytes) {
@@ -494,6 +531,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
       return;
     }
 
+    const seq = ++idSideSeqRef.current[side];
     const setter = side === 'front' ? setFrontSide : setBackSide;
     const previewUrl = URL.createObjectURL(rawFile);
 
@@ -513,7 +551,16 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
     });
 
     void (async () => {
-      const finalFile = canCompress ? (await compressImageForPrint(rawFile)).file : rawFile;
+      let finalFile = rawFile;
+      if (canCompress) {
+        try {
+          finalFile = (await compressImageForPrint(rawFile)).file;
+        } catch {
+          finalFile = rawFile;
+        }
+      }
+      if (idSideSeqRef.current[side] !== seq) return;
+
       if (finalFile.size > maxFileBytes) {
         setter((prev) => ({
           ...prev,
@@ -525,9 +572,18 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
 
       const uploadObj = startTusUpload(
         finalFile,
-        (pct) => setter((prev) => ({ ...prev, status: 'uploading', progress: pct })),
-        (tusId) => setter((prev) => ({ ...prev, tusId, progress: 100, status: 'ready' })),
-        (msg) => setter((prev) => ({ ...prev, status: 'error', errorMsg: msg }))
+        (pct) => {
+          if (idSideSeqRef.current[side] !== seq) return;
+          setter((prev) => ({ ...prev, status: 'uploading', progress: pct }));
+        },
+        (tusId) => {
+          if (idSideSeqRef.current[side] !== seq) return;
+          setter((prev) => ({ ...prev, tusId, progress: 100, status: 'ready' }));
+        },
+        (msg) => {
+          if (idSideSeqRef.current[side] !== seq) return;
+          setter((prev) => ({ ...prev, status: 'error', errorMsg: msg }));
+        }
       );
 
       setter((prev) => ({ ...prev, file: finalFile, status: 'uploading', uploadObj }));
@@ -648,6 +704,15 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
       }
     } else {
       // ID Card 2-in-1
+      if (
+        frontSide.status === 'compressing' ||
+        frontSide.status === 'uploading' ||
+        backSide.status === 'compressing' ||
+        backSide.status === 'uploading'
+      ) {
+        setSubmitError('Please wait for both Front and Back ID photos to finish uploading.');
+        return;
+      }
       if (frontSide.status !== 'ready' || backSide.status !== 'ready' || !frontSide.tusId || !backSide.tusId) {
         setSubmitError('Please upload both Front and Back photos of your ID card.');
         return;
@@ -771,7 +836,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
   const isShopPaused = shop.isPaused;
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 pb-10">
+    <div className="min-h-screen surface-light bg-slate-100 text-slate-900 pb-10">
       {/* Blue Gradient Hero Header matching reference */}
       <div className="bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-800 px-4 pt-6 pb-14 text-white text-center">
         <div className="mx-auto max-w-xl">
@@ -1021,7 +1086,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
                       placeholder="e.g. Kunal (helps shopkeeper call your name)"
-                      className="w-full min-h-[48px] rounded-xl border border-slate-300 px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                      className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                     />
                   </div>
 
@@ -1039,7 +1104,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                       value={note}
                       onChange={(e) => setNote(e.target.value)}
                       placeholder="e.g. Print on thick paper, spiral binding, urgent..."
-                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                     />
                   </div>
                 </div>
@@ -1058,7 +1123,8 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                       </span>
                     </div>
 
-                    <div
+                    <label
+                      htmlFor="standard-file-upload"
                       onDragOver={(e) => {
                         e.preventDefault();
                         setIsDragging(true);
@@ -1067,15 +1133,17 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                       onDrop={(e) => {
                         e.preventDefault();
                         setIsDragging(false);
-                        handleSelectStandardFiles(e.dataTransfer.files);
+                        const dropped = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+                        handleSelectStandardFiles(dropped);
                       }}
-                      onClick={() => fileInputRef.current?.click()}
-                      role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          fileInputRef.current?.click();
+                        }
                       }}
-                      className={`cursor-pointer rounded-2xl border-2 border-dashed p-6 text-center transition ${
+                      className={`block cursor-pointer rounded-2xl border-2 border-dashed p-6 text-center transition ${
                         isDragging
                           ? 'border-blue-600 bg-blue-50'
                           : 'border-slate-300 bg-slate-50/70 hover:border-blue-500 hover:bg-blue-50/40'
@@ -1088,18 +1156,20 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                       <p className="mt-1 text-xs text-slate-500">
                         Supports PDF, JPG, JPEG, PNG, WEBP, TIFF, DOCX, XLSX, PPTX (Max {shop.maxFileSizeMb}MB/file, 1GB total)
                       </p>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        multiple
-                        accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.xlsx,.pptx,.tif,.tiff,image/jpeg,image/png,image/webp,image/tiff,application/pdf"
-                        className="hidden"
-                        onChange={(e) => {
-                          handleSelectStandardFiles(e.target.files);
-                          e.target.value = '';
-                        }}
-                      />
-                    </div>
+                    </label>
+                    <input
+                      id="standard-file-upload"
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.xlsx,.pptx,.tif,.tiff,image/jpeg,image/png,image/webp,image/tiff,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        handleSelectStandardFiles(picked);
+                      }}
+                    />
                   </div>
 
                   {/* Per-File List with Thumbnail, Page Count, Progress & Print Options */}
@@ -1148,9 +1218,14 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                                   </span>
                                 )}{' '}
                                 •{' '}
-                                {item.status === 'ready'
-                                  ? `${item.pageCount} page${item.pageCount > 1 ? 's' : ''}`
-                                  : item.status === 'compressing'
+                                {item.status === 'ready' ? (
+                                  <>
+                                    <span>{item.pageCount} page{item.pageCount > 1 ? 's' : ''}</span>
+                                    <span className="ml-1.5 inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+                                      Ready
+                                    </span>
+                                  </>
+                                ) : item.status === 'compressing'
                                   ? 'Optimizing photo...'
                                   : item.status === 'queued'
                                   ? 'Queued...'
@@ -1184,9 +1259,18 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                               )}
 
                               {item.status === 'error' && (
-                                <p className="mt-1 text-xs font-medium text-red-600">
-                                  {item.errorMsg}
-                                </p>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                                  <p className="text-xs font-medium text-red-600">
+                                    {item.errorMsg}
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => retryStandardFile(item.localId)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-700 ring-1 ring-red-200 hover:bg-red-100"
+                                  >
+                                    <RefreshCw className="h-3 w-3" /> Retry
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </div>
@@ -1358,7 +1442,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                         max={100}
                         value={idCopies}
                         onChange={(e) => setIdCopies(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3 text-base"
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-900"
                       />
                     </div>
                     <div>
@@ -1399,7 +1483,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                         id="cardType"
                         value={idCardType}
                         onChange={(e) => setIdCardType(e.target.value)}
-                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
                       >
                         {ID_CARD_TYPES.map((t) => (
                           <option key={t.value} value={t.value}>
@@ -1477,10 +1561,11 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                           <input
                             type="file"
                             accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,image/jpeg,image/png,image/webp,image/tiff"
-                            className="hidden"
+                            className="sr-only"
                             onChange={(e) => {
-                              handleSelectIdSide(side, e.target.files);
+                              const picked = e.target.files?.[0] ?? null;
                               e.target.value = '';
+                              handleSelectIdSide(side, picked);
                             }}
                           />
                         </label>
