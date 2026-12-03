@@ -1,6 +1,14 @@
 import { prisma } from './db';
 import { getIstDateString, getIstHourString } from './time';
 
+function parseHourly(jsonStr: string | null | undefined): Record<string, number> {
+  try {
+    return JSON.parse(jsonStr || '{}') as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
 export async function recordOrderCreatedInSummary(params: {
   shopId: number;
   fileCount: number;
@@ -11,14 +19,10 @@ export async function recordOrderCreatedInSummary(params: {
   const dateIst = getIstDateString();
   const hour = getIstHourString();
 
-  const existing = await prisma.dailySummary.findUnique({
-    where: { shopId_dateIst: { shopId: params.shopId, dateIst } },
-  });
-
-  if (!existing) {
-    const hourlyCounts: Record<string, number> = { [hour]: 1 };
-    await prisma.dailySummary.create({
-      data: {
+  await prisma.$transaction(async (tx) => {
+    const row = await tx.dailySummary.upsert({
+      where: { shopId_dateIst: { shopId: params.shopId, dateIst } },
+      create: {
         shopId: params.shopId,
         dateIst,
         totalOrders: 1,
@@ -27,31 +31,27 @@ export async function recordOrderCreatedInSummary(params: {
         totalBytes: BigInt(params.bytes),
         bwPages: params.bwPages,
         colorPages: params.colorPages,
-        hourlyCounts: JSON.stringify(hourlyCounts),
+        hourlyCounts: JSON.stringify({ [hour]: 1 }),
+      },
+      update: {
+        totalOrders: { increment: 1 },
+        pendingOrders: { increment: 1 },
+        totalFiles: { increment: params.fileCount },
+        totalBytes: { increment: BigInt(params.bytes) },
+        bwPages: { increment: params.bwPages },
+        colorPages: { increment: params.colorPages },
       },
     });
-    return;
-  }
 
-  let hourly: Record<string, number> = {};
-  try {
-    hourly = JSON.parse(existing.hourlyCounts || '{}');
-  } catch {
-    hourly = {};
-  }
-  hourly[hour] = (hourly[hour] || 0) + 1;
-
-  await prisma.dailySummary.update({
-    where: { id: existing.id },
-    data: {
-      totalOrders: { increment: 1 },
-      pendingOrders: { increment: 1 },
-      totalFiles: { increment: params.fileCount },
-      totalBytes: { increment: BigInt(params.bytes) },
-      bwPages: { increment: params.bwPages },
-      colorPages: { increment: params.colorPages },
-      hourlyCounts: JSON.stringify(hourly),
-    },
+    // Only increment hourly bucket when row already existed (upsert create already initialized count=1)
+    if (row.totalOrders > 1) {
+      const hourly = parseHourly(row.hourlyCounts);
+      hourly[hour] = (hourly[hour] || 0) + 1;
+      await tx.dailySummary.update({
+        where: { id: row.id },
+        data: { hourlyCounts: JSON.stringify(hourly) },
+      });
+    }
   });
 }
 
@@ -79,14 +79,31 @@ export async function recordOrderStatusChangeInSummary(params: {
 
 export async function recordTraffic(shopId: number | null, type: 'view' | 'upload') {
   const dateIst = getIstDateString();
-  const existing = await prisma.trafficMetric.findFirst({
-    where: { shopId, dateIst },
-  });
 
+  if (shopId !== null) {
+    await prisma.trafficMetric.upsert({
+      where: { shopId_dateIst: { shopId, dateIst } },
+      create: {
+        shopId,
+        dateIst,
+        views: type === 'view' ? 1 : 0,
+        uploads: type === 'upload' ? 1 : 0,
+      },
+      update: {
+        views: type === 'view' ? { increment: 1 } : undefined,
+        uploads: type === 'upload' ? { increment: 1 } : undefined,
+      },
+    });
+    return;
+  }
+
+  const existing = await prisma.trafficMetric.findFirst({
+    where: { shopId: null, dateIst },
+  });
   if (!existing) {
     await prisma.trafficMetric.create({
       data: {
-        shopId,
+        shopId: null,
         dateIst,
         views: type === 'view' ? 1 : 0,
         uploads: type === 'upload' ? 1 : 0,
@@ -94,7 +111,6 @@ export async function recordTraffic(shopId: number | null, type: 'view' | 'uploa
     });
     return;
   }
-
   await prisma.trafficMetric.update({
     where: { id: existing.id },
     data: {

@@ -13,14 +13,71 @@ import {
 } from '@/lib/file-processor';
 
 function streamFileResponse(
+  req: Request,
   filePath: string,
   headers: Record<string, string>
 ): NextResponse {
   const stat = fs.statSync(filePath);
+  const totalSize = stat.size;
+  const rangeHeader = req.headers.get('range');
+
+  if (rangeHeader && totalSize > 0) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!match || (!match[1] && !match[2])) {
+      return new NextResponse('Invalid Range', {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${totalSize}`,
+          'Accept-Ranges': 'bytes',
+        },
+      });
+    }
+
+    let start: number;
+    let end: number;
+    if (!match[1] && match[2]) {
+      const suffixLen = Number(match[2]);
+      if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+        return new NextResponse('Range Not Satisfiable', {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${totalSize}` },
+        });
+      }
+      start = Math.max(0, totalSize - suffixLen);
+      end = totalSize - 1;
+    } else {
+      start = Number(match[1]);
+      end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+    }
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || start > end) {
+      return new NextResponse('Range Not Satisfiable', {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${totalSize}`,
+          'Accept-Ranges': 'bytes',
+        },
+      });
+    }
+
+    const webStream = Readable.toWeb(fs.createReadStream(filePath, { start, end })) as ReadableStream;
+    return new NextResponse(webStream, {
+      status: 206,
+      headers: {
+        'Content-Length': String(end - start + 1),
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Accept-Ranges': 'bytes',
+        'X-Content-Type-Options': 'nosniff',
+        ...headers,
+      },
+    });
+  }
+
   const webStream = Readable.toWeb(fs.createReadStream(filePath)) as ReadableStream;
   return new NextResponse(webStream, {
     headers: {
-      'Content-Length': String(stat.size),
+      'Content-Length': String(totalSize),
+      'Accept-Ranges': 'bytes',
       'X-Content-Type-Options': 'nosniff',
       ...headers,
     },
@@ -83,7 +140,7 @@ export async function GET(req: Request, { params }: { params: { fileId: string }
     if (!fs.existsSync(filePath)) {
       return NextResponse.json({ error: 'File no longer on disk' }, { status: 410 });
     }
-    return streamFileResponse(filePath, {
+    return streamFileResponse(req, filePath, {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `inline; filename="id-card-order-${order.orderNumber}.pdf"`,
       'Cache-Control': 'no-store',
@@ -123,7 +180,7 @@ export async function GET(req: Request, { params }: { params: { fileId: string }
     if (!fs.existsSync(thumbPath)) {
       return NextResponse.json({ error: 'Thumbnail missing' }, { status: 404 });
     }
-    return streamFileResponse(thumbPath, {
+    return streamFileResponse(req, thumbPath, {
       'Content-Type': 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
       'Content-Security-Policy': "default-src 'none'",
@@ -167,7 +224,7 @@ export async function GET(req: Request, { params }: { params: { fileId: string }
   const safeOrigName = file.originalName.replace(/[\x00-\x1f\x7f"\\;/]/g, '_');
 
   if (mode === 'download') {
-    return streamFileResponse(fullPath, {
+    return streamFileResponse(req, fullPath, {
       'Content-Type': file.mimeType,
       'Content-Disposition': `attachment; filename="${safeOrigName}"`,
       'Cache-Control': 'no-store',
@@ -175,7 +232,7 @@ export async function GET(req: Request, { params }: { params: { fileId: string }
     });
   }
 
-  return streamFileResponse(fullPath, {
+  return streamFileResponse(req, fullPath, {
     'Content-Type': contentType,
     'Content-Disposition': `inline; filename="${safeOrigName}"`,
     'Cache-Control': 'no-store',

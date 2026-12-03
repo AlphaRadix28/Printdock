@@ -24,11 +24,13 @@ export default function PrivacyPage() {
               Customers do not create accounts, and phone numbers or emails are never required to
               submit a print order. Your name field is completely optional.
             </p>
-            <h2 className="text-base font-semibold text-slate-900 pt-2">2. Instant File Deletion &amp; Zero Storage</h2>
+            <h2 className="text-base font-semibold text-slate-900 pt-2">2. Instant Deletion &amp; Privacy-First Retention</h2>
             <p>
-              Full-resolution PDFs, Word/Excel/PPT files, and ID card photos are permanently erased
-              from storage instantly once the shopkeeper finishes printing or rejects the order.
-              No customer data is permanently kept on our servers.
+              Full-resolution PDFs, Word/Excel/PPT files, and ID card photos (plus 2-in-1 ID card
+              thumbnails) are permanently erased from server storage the moment you cancel or the
+              shopkeeper marks a file printed or completed. Rejected orders are automatically purged
+              within 30 minutes (giving you time to check at the counter), abandoned unprinted orders
+              within 12 hours, and any remaining non-ID reference thumbnails within 24 hours.
             </p>
             <h2 className="text-base font-semibold text-slate-900 pt-2">3. Ephemeral Status Tracking</h2>
             <p>

@@ -1,12 +1,16 @@
 import Link from 'next/link';
 import {
   ArrowRight,
+  BellRing,
+  Calculator,
   CheckCircle2,
   CreditCard,
   FileCheck2,
+  IndianRupee,
   Layers,
-  Printer,
+  LayoutGrid,
   QrCode,
+  Rocket,
   ShieldCheck,
   Sparkles,
   Zap,
@@ -51,7 +55,7 @@ export default function HomePage() {
         <div className="grid items-center gap-10 lg:grid-cols-12">
           <div className="lg:col-span-7 space-y-6 stagger-item">
             <div className="inline-flex items-center gap-2 rounded-full border border-blue-200/80 bg-white/80 px-3.5 py-1.5 text-xs font-bold text-blue-700 backdrop-blur">
-              <Sparkles className="h-3.5 w-3.5" /> Built for Indian Print &amp; Xerox Counters
+              <Sparkles className="h-3.5 w-3.5" /> Built for Indian Print &amp; Xerox Counters • Model 1 Live
             </div>
 
             <h1 className="text-4xl font-black tracking-tight text-slate-950 sm:text-5xl lg:text-[3.4rem] lg:leading-[1.08]">
@@ -213,6 +217,99 @@ export default function HomePage() {
         </div>
       </section>
 
+      {/* Version 2 / Model 2 Upcoming Roadmap (Frontend Home Screen Showcase) */}
+      <section id="version-2" className="relative z-10 mx-auto max-w-6xl px-4 py-12 sm:px-6">
+        <div className="glass-panel rounded-3xl p-6 sm:p-9 border border-indigo-200/70">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200/70 pb-6">
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/10 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
+                <Rocket className="h-3.5 w-3.5" /> Coming Soon • Version 2 (Model 2)
+              </span>
+              <h2 className="mt-2.5 text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">
+                What&apos;s Next in Printdock v2
+              </h2>
+              <p className="mt-1.5 text-sm text-slate-600 max-w-2xl">
+                All Model 1 shops get zero-disruption free pilot usage today — and early access as
+                Model 2 automated billing, UPI payments, and photo-grid tools roll out next.
+              </p>
+            </div>
+            <Link
+              href="/request-access?plan=model2"
+              className="shrink-0 inline-flex items-center justify-center gap-2 rounded-2xl bg-slate-900 px-5 py-3 text-xs sm:text-sm font-bold text-white hover:bg-slate-800 transition"
+            >
+              <span>Reserve v2 Early Access</span>
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          </div>
+
+          <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-700">
+                  <IndianRupee className="h-4 w-4" />
+                </span>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">
+                  Upcoming v2
+                </span>
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">UPI / Razorpay Checkout</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Collect instant UPI payment upfront or per-order before prints leave the counter — no
+                more chasing ₹10–₹50 change.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-blue-500/10 text-blue-700">
+                  <Calculator className="h-4 w-4" />
+                </span>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">
+                  Upcoming v2
+                </span>
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">Auto Page Pricing &amp; Revenue</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Configure per-page B&amp;W, Color, Duplex, A3, and ID-card rates once and view
+                automated daily earnings in your Summary.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/10 text-indigo-700">
+                  <LayoutGrid className="h-4 w-4" />
+                </span>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">
+                  Upcoming v2
+                </span>
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">Passport Photo A4 Grid</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Customers pick a single portrait photo and Printdock builds an 8, 12, or 30-copy
+                cut-guided A4 passport sheet automatically.
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 text-amber-700">
+                  <BellRing className="h-4 w-4" />
+                </span>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">
+                  Upcoming v2
+                </span>
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">Pickup Alerts &amp; Repeat Orders</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Optional WhatsApp pickup pings when bulk orders finish printing plus streamlined
+                multi-counter shop team logins.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Pricing Plans (Backtick Bug Fixed) */}
       <section id="pricing" className="relative z-10 mx-auto max-w-5xl px-4 py-14 sm:px-6">
         <div className="text-center">
@@ -259,40 +356,45 @@ export default function HomePage() {
               href="/request-access"
               className="mt-6 flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-blue-600 py-3 text-sm font-bold text-white hover:bg-blue-700 transition"
             >
-              Request Pilot Access
+              Request Access
             </Link>
           </div>
 
-          <div className="glass-card rounded-3xl p-7">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-900">Pro + UPI Payments (Model 2)</h3>
-              <span className="rounded-full bg-slate-200/80 px-3 py-0.5 text-[11px] font-semibold text-slate-700">
-                Coming Soon
-              </span>
+          <div className="glass-card rounded-3xl p-7 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-bold text-slate-900">Pro + UPI Payments (Model 2)</h3>
+                <span className="rounded-full bg-slate-200/80 px-3 py-0.5 text-[11px] font-semibold text-slate-700">
+                  Coming Soon
+                </span>
+              </div>
+              <p className="mt-3 text-2xl font-extrabold text-slate-900">
+                Pricing Coming Soon{' '}
+                <span className="block sm:inline text-xs font-medium text-slate-500">
+                  • Early bird perks for pilot shops
+                </span>
+              </p>
+              <ul className="mt-5 space-y-2.5 text-sm text-slate-600">
+                <li className="flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-slate-400 shrink-0" />
+                  Everything in Pilot Model 1
+                </li>
+                <li className="flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-slate-400 shrink-0" />
+                  Automatic per-page B&amp;W / Color price calculator
+                </li>
+                <li className="flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-slate-400 shrink-0" />
+                  Instant Razorpay / UPI checkout before printing
+                </li>
+                <li className="flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-slate-400 shrink-0" />
+                  Passport Size Photo multi-copy A4 sheet builder
+                </li>
+              </ul>
             </div>
-            <p className="mt-3 text-3xl font-black text-slate-950 tabular-nums">
-              ₹299 <span className="text-sm font-medium text-slate-500">/ month (est.)</span>
-            </p>
-            <ul className="mt-5 space-y-2.5 text-sm text-slate-600">
-              <li className="flex items-center gap-2">
-                <Zap className="h-4 w-4 text-slate-400 shrink-0" />
-                Everything in Pilot Model 1
-              </li>
-              <li className="flex items-center gap-2">
-                <Zap className="h-4 w-4 text-slate-400 shrink-0" />
-                Automatic per-page B&amp;W / Color price calculator
-              </li>
-              <li className="flex items-center gap-2">
-                <Zap className="h-4 w-4 text-slate-400 shrink-0" />
-                Instant Razorpay / UPI checkout before printing
-              </li>
-              <li className="flex items-center gap-2">
-                <Zap className="h-4 w-4 text-slate-400 shrink-0" />
-                Passport Size Photo multi-copy A4 sheet builder
-              </li>
-            </ul>
             <Link
-              href="/request-access"
+              href="/request-access?plan=model2"
               className="mt-6 flex min-h-[48px] w-full items-center justify-center rounded-2xl border border-slate-300 bg-white/80 py-3 text-sm font-semibold text-slate-700 hover:bg-white transition"
             >
               Join Early Access

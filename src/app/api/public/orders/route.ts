@@ -92,20 +92,6 @@ export async function POST(req: Request) {
     const globalSettings = await prisma.globalSetting.findUnique({ where: { id: 1 } });
     const maxOrderMb = shop.maxOrderSizeMb ?? globalSettings?.defaultMaxOrderMb ?? DEFAULT_MAX_ORDER_MB;
     const maxOrderBytes = maxOrderMb * 1024 * 1024;
-
-    const lastOrder = await prisma.printOrder.findFirst({
-      where: { shopId: shop.id },
-      orderBy: { orderNumber: 'desc' },
-      select: { orderNumber: true, queuePosition: true },
-    });
-    const lastQueue = await prisma.printOrder.findFirst({
-      where: { shopId: shop.id },
-      orderBy: { queuePosition: 'desc' },
-      select: { queuePosition: true },
-    });
-
-    const nextOrderNumber = (lastOrder?.orderNumber ?? 0) + 1;
-    const nextQueuePos = (lastQueue?.queuePosition ?? 0) + 1;
     const trackingToken = crypto.randomBytes(24).toString('hex');
 
     let totalBytes = 0;
@@ -299,32 +285,68 @@ export async function POST(req: Request) {
         );
       }
 
-      const order = await prisma.printOrder.create({
-        data: {
-          shopId: shop.id,
-          orderNumber: nextOrderNumber,
-          queuePosition: nextQueuePos,
-          trackingToken,
-          customerName: data.customerName?.trim() || null,
-          note: data.note?.trim() || null,
-          orderType: data.orderType,
-          status: 'new',
-          isRead: false,
-          totalBytes: BigInt(totalBytes),
-          totalPages,
-          bwPages,
-          colorPages,
-          idCardType: data.orderType === 'id_card' ? data.idCard!.cardType : null,
-          idCardLayout: data.orderType === 'id_card' ? data.idCard!.layout : null,
-          idCardCopies: data.orderType === 'id_card' ? data.idCard!.copies : 1,
-          idCardPrintMode: data.orderType === 'id_card' ? data.idCard!.printMode : 'color',
-          idCardMergedPdf,
-          expiresAt: new Date(Date.now() + RETENTION_MS.ABANDONED_ORDER_DELETE),
-          files: {
-            create: preparedFiles,
+      const order = await prisma.$transaction(async (tx) => {
+        // Acquire SQLite write lock first via atomic counter increment so concurrent orders never collide
+        const updatedCounter = await tx.shop.update({
+          where: { id: shop.id },
+          data: {
+            lastOrderNumber: { increment: 1 },
+            lastQueuePosition: { increment: 1 },
           },
-        },
-        include: { files: true },
+          select: { lastOrderNumber: true, lastQueuePosition: true },
+        });
+
+        let assignedOrderNumber = updatedCounter.lastOrderNumber;
+        let assignedQueuePos = updatedCounter.lastQueuePosition;
+
+        // Backfill counter if this shop had legacy orders before counter columns existed
+        if (assignedOrderNumber <= 1) {
+          const agg = await tx.printOrder.aggregate({
+            where: { shopId: shop.id },
+            _max: { orderNumber: true, queuePosition: true },
+          });
+          const maxNum = agg._max.orderNumber ?? 0;
+          const maxQueue = agg._max.queuePosition ?? 0;
+          if (maxNum >= assignedOrderNumber || maxQueue >= assignedQueuePos) {
+            assignedOrderNumber = Math.max(assignedOrderNumber, maxNum + 1);
+            assignedQueuePos = Math.max(assignedQueuePos, maxQueue + 1);
+            await tx.shop.update({
+              where: { id: shop.id },
+              data: {
+                lastOrderNumber: assignedOrderNumber,
+                lastQueuePosition: assignedQueuePos,
+              },
+            });
+          }
+        }
+
+        return tx.printOrder.create({
+          data: {
+            shopId: shop.id,
+            orderNumber: assignedOrderNumber,
+            queuePosition: assignedQueuePos,
+            trackingToken,
+            customerName: data.customerName?.trim() || null,
+            note: data.note?.trim() || null,
+            orderType: data.orderType,
+            status: 'new',
+            isRead: false,
+            totalBytes: BigInt(totalBytes),
+            totalPages,
+            bwPages,
+            colorPages,
+            idCardType: data.orderType === 'id_card' ? data.idCard!.cardType : null,
+            idCardLayout: data.orderType === 'id_card' ? data.idCard!.layout : null,
+            idCardCopies: data.orderType === 'id_card' ? data.idCard!.copies : 1,
+            idCardPrintMode: data.orderType === 'id_card' ? data.idCard!.printMode : 'color',
+            idCardMergedPdf,
+            expiresAt: new Date(Date.now() + RETENTION_MS.ABANDONED_ORDER_DELETE),
+            files: {
+              create: preparedFiles,
+            },
+          },
+          include: { files: true },
+        });
       });
 
       // Update separate Fast Tracking DB

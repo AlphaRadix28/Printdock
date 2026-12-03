@@ -116,11 +116,27 @@ interface ShopProfile {
   isPaused: boolean;
 }
 
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (!sharedAudioCtx) {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    sharedAudioCtx = new AudioCtx();
+  }
+  return sharedAudioCtx;
+}
+
 function playDingSound() {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
@@ -130,6 +146,14 @@ function playDingSound() {
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore cleanup
+      }
+    };
     osc.start();
     osc.stop(ctx.currentTime + 0.6);
   } catch {
@@ -196,6 +220,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [actionWarning, setActionWarning] = useState('');
 
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const firstFetchDoneRef = useRef(false);
@@ -315,8 +340,29 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
   useEffect(() => {
     void fetchOrders();
-    const timer = setInterval(() => void fetchOrders(), 3000);
-    return () => clearInterval(timer);
+    let hiddenTick = 0;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        hiddenTick += 1;
+        // Slow background polling to every ~12s when tab is hidden, preserving ding alerts
+        if (hiddenTick % 4 !== 0) return;
+      } else {
+        hiddenTick = 0;
+      }
+      void fetchOrders();
+    }, 3000);
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        hiddenTick = 0;
+        void fetchOrders();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fetchOrders]);
 
   // Update browser tab title with unread count
@@ -394,37 +440,41 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
   }
 
   function printUrlInNewTab(url: string, onServed?: () => void) {
+    setActionWarning('');
     const win = window.open(url, '_blank');
-    if (win) {
-      try {
-        win.opener = null;
-      } catch {
-        // ignore cross-origin restrictions
-      }
+    if (!win) {
+      setActionWarning(
+        'Popups are blocked! Allow popups for Printdock in your browser address bar to print files — your file was NOT deleted.'
+      );
+      return;
+    }
+    try {
+      win.opener = null;
+    } catch {
+      // ignore cross-origin restrictions
     }
     let settled = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     const done = () => {
       if (settled) return;
       settled = true;
+      if (fallbackTimer) clearTimeout(fallbackTimer);
       onServed?.();
     };
-    if (win) {
-      win.addEventListener('load', () => {
-        setTimeout(() => {
-          try {
-            win.focus();
-            win.print();
-          } catch {
-            // user can still press Ctrl+P in new tab
-          }
-          done();
-        }, 350);
-      });
-      // Fallback in case browser PDF viewer delays/suppresses load event
-      setTimeout(done, 4000);
-    } else {
-      done();
-    }
+    win.addEventListener('afterprint', done, { once: true });
+    win.addEventListener('load', () => {
+      setTimeout(() => {
+        try {
+          win.focus();
+          win.print();
+        } catch {
+          // user can still press Ctrl+P in new tab
+        }
+        done();
+      }, 350);
+    });
+    // Generous fallback for large PDFs where browser PDF viewer delays/suppresses load event
+    fallbackTimer = setTimeout(done, 15000);
   }
 
   async function handlePrintFile(orderId: string, file: OrderFileDto) {
@@ -835,6 +885,25 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
               onClick={() => dismissAnnouncement(visibleAnnouncements[0].id)}
               aria-label="Dismiss announcement"
               className="rounded-md p-1 hover:bg-blue-100 dark:hover:bg-blue-900 shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actionWarning && (
+        <div
+          role="alert"
+          className="bg-amber-50 dark:bg-amber-950/70 border-b border-amber-300 dark:border-amber-800 px-4 py-2.5 no-print"
+        >
+          <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 text-xs font-semibold text-amber-900 dark:text-amber-200">
+            <span>{actionWarning}</span>
+            <button
+              type="button"
+              onClick={() => setActionWarning('')}
+              aria-label="Dismiss warning"
+              className="rounded-md p-1 hover:bg-amber-100 dark:hover:bg-amber-900 shrink-0"
             >
               <X className="h-3.5 w-3.5" />
             </button>

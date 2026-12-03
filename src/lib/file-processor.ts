@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileTypeFromBuffer } from 'file-type';
@@ -122,6 +124,19 @@ export async function verifyMagicBytes(
 }
 
 let cachedSofficePath: string | null | undefined;
+const globalForSoffice = globalThis as unknown as {
+  sofficeQueue?: Promise<void>;
+  pendingConversions?: Map<string, Promise<string | null>>;
+};
+
+function runWithSofficeQueue<T>(task: () => Promise<T>): Promise<T> {
+  const prev = globalForSoffice.sofficeQueue ?? Promise.resolve();
+  let release!: () => void;
+  globalForSoffice.sofficeQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return prev.then(task).finally(() => release());
+}
 
 async function findSoffice(): Promise<string | null> {
   if (cachedSofficePath !== undefined) return cachedSofficePath;
@@ -142,25 +157,96 @@ export async function convertOfficeToPdf(inputPath: string): Promise<string | nu
   const soffice = await findSoffice();
   if (!soffice) return null;
 
-  try {
-    await execFileAsync(
-      soffice,
-      ['--headless', '--norestore', '--nolockcheck', '--convert-to', 'pdf', '--outdir', FILES_DIR, inputPath],
-      { timeout: 45000 }
-    );
-    const baseName = path.basename(inputPath, path.extname(inputPath));
-    const expectedPdf = `${baseName}.pdf`;
-    if (fs.existsSync(path.join(FILES_DIR, expectedPdf))) {
+  const baseName = path.basename(inputPath, path.extname(inputPath));
+  const expectedPdf = `${baseName}.pdf`;
+  const outPdfPath = path.join(FILES_DIR, expectedPdf);
+  if (fs.existsSync(outPdfPath)) {
+    return expectedPdf;
+  }
+
+  const pendingMap =
+    globalForSoffice.pendingConversions ?? (globalForSoffice.pendingConversions = new Map());
+  const existing = pendingMap.get(inputPath);
+  if (existing) return existing;
+
+  const jobPromise = runWithSofficeQueue(async () => {
+    if (fs.existsSync(outPdfPath)) {
       return expectedPdf;
     }
-  } catch (err) {
-    console.error('LibreOffice conversion failed:', err);
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'printdock-lo-'));
+    try {
+      const userInstallationArg = `-env:UserInstallation=${pathToFileURL(profileDir).href}`;
+      await execFileAsync(
+        soffice,
+        [
+          '--headless',
+          '--norestore',
+          '--nolockcheck',
+          userInstallationArg,
+          '--convert-to',
+          'pdf',
+          '--outdir',
+          FILES_DIR,
+          inputPath,
+        ],
+        { timeout: 45000 }
+      );
+      if (fs.existsSync(outPdfPath)) {
+        return expectedPdf;
+      }
+    } catch (err) {
+      console.error('LibreOffice conversion failed:', err);
+    } finally {
+      try {
+        fs.rmSync(profileDir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+    return null;
+  }).finally(() => {
+    pendingMap.delete(inputPath);
+  });
+
+  pendingMap.set(inputPath, jobPromise);
+  return jobPromise;
+}
+
+const LARGE_PDF_STREAM_THRESHOLD_BYTES = 25 * 1024 * 1024;
+
+async function countPdfPagesStreaming(pdfPath: string): Promise<number> {
+  const overlapLen = 32;
+  let tail = '';
+  let count = 0;
+  const regex = /\/Type\s*\/Page\b(?!s)/g;
+
+  const stream = fs.createReadStream(pdfPath, {
+    encoding: 'latin1',
+    highWaterMark: 1024 * 1024,
+  });
+
+  for await (const chunk of stream) {
+    const combined = tail + String(chunk);
+    regex.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(combined)) !== null) {
+      // Count markers ending inside the new chunk so boundary markers are counted once
+      if (m.index + m[0].length > tail.length) {
+        count += 1;
+      }
+    }
+    tail = combined.slice(-overlapLen);
   }
-  return null;
+
+  return Math.max(1, count);
 }
 
 export async function countPdfPages(pdfPath: string): Promise<number> {
   try {
+    const stat = fs.statSync(pdfPath);
+    if (stat.size > LARGE_PDF_STREAM_THRESHOLD_BYTES) {
+      return await countPdfPagesStreaming(pdfPath);
+    }
     const bytes = fs.readFileSync(pdfPath);
     const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
     return Math.max(1, doc.getPageCount());

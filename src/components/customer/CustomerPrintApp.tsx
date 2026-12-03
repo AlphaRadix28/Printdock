@@ -96,6 +96,14 @@ function fmtSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+function revokeFilePreviews(list: QueuedClientFile[]) {
+  for (const item of list) {
+    if (item.previewUrl) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+  }
+}
+
 export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
   const storageKey = `printdock_track_${shop.slug}`;
 
@@ -141,6 +149,25 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
   const [addMoreMode, setAddMoreMode] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const unmountUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    const urls: string[] = [];
+    for (const f of files) {
+      if (f.previewUrl) urls.push(f.previewUrl);
+    }
+    if (frontSide.previewUrl) urls.push(frontSide.previewUrl);
+    if (backSide.previewUrl) urls.push(backSide.previewUrl);
+    unmountUrlsRef.current = urls;
+  }, [files, frontSide.previewUrl, backSide.previewUrl]);
+
+  useEffect(() => {
+    return () => {
+      for (const u of unmountUrlsRef.current) {
+        URL.revokeObjectURL(u);
+      }
+    };
+  }, []);
 
   const maxFileBytes = shop.maxFileSizeMb * 1024 * 1024;
   const maxOrderBytes = shop.maxOrderSizeMb * 1024 * 1024;
@@ -207,15 +234,26 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
     }
   }, [storageKey, pollTracking]);
 
-  // Auto-poll every 10 seconds while tracking is active and not terminal
+  // Auto-poll every 10 seconds while tab is visible and order is not terminal
   useEffect(() => {
     if (!tracking) return;
     if (['done', 'cancelled', 'expired'].includes(tracking.status)) return;
 
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void pollTracking(tracking.trackingToken);
     }, 10000);
-    return () => clearInterval(timer);
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void pollTracking(tracking.trackingToken);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [tracking, pollTracking]);
 
   const startTusUpload = useCallback(
@@ -537,6 +575,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
           setSubmitError(data.error || 'Could not update order');
           return;
         }
+        revokeFilePreviews(files);
         setFiles([]);
         setAddMoreMode(false);
         setResubmitMode(false);
@@ -591,6 +630,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
           storageKey,
           JSON.stringify({ trackingToken: data.trackingToken, orderNumber: data.orderNumber })
         );
+        revokeFilePreviews(files);
         setFiles([]);
         setTracking({
           trackingToken: data.trackingToken,
@@ -642,6 +682,8 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
           storageKey,
           JSON.stringify({ trackingToken: data.trackingToken, orderNumber: data.orderNumber })
         );
+        if (frontSide.previewUrl) URL.revokeObjectURL(frontSide.previewUrl);
+        if (backSide.previewUrl) URL.revokeObjectURL(backSide.previewUrl);
         setFrontSide({
           file: null,
           previewUrl: null,
@@ -699,10 +741,29 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
     localStorage.removeItem(storageKey);
     startedUploadIdsRef.current.clear();
     removedIdsRef.current.clear();
+    revokeFilePreviews(files);
+    if (frontSide.previewUrl) URL.revokeObjectURL(frontSide.previewUrl);
+    if (backSide.previewUrl) URL.revokeObjectURL(backSide.previewUrl);
     setTracking(null);
     setResubmitMode(false);
     setAddMoreMode(false);
     setFiles([]);
+    setFrontSide({
+      file: null,
+      previewUrl: null,
+      tusId: null,
+      uploadObj: null,
+      progress: 0,
+      status: 'empty',
+    });
+    setBackSide({
+      file: null,
+      previewUrl: null,
+      tusId: null,
+      uploadObj: null,
+      progress: 0,
+      status: 'empty',
+    });
     setSubmitError('');
   }
 

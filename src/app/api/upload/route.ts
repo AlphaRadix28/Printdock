@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
+import fs from 'node:fs';
 import { v4 as uuidv4 } from 'uuid';
 import { prisma } from '@/lib/db';
-import { DEFAULT_MAX_FILE_MB } from '@/lib/constants';
+import { DEFAULT_MAX_FILE_MB, STORAGE_ROOT } from '@/lib/constants';
+import { ensureStorageDirs } from '@/lib/file-processor';
 import {
   createTusUpload,
   getRequestOrigin,
@@ -64,6 +66,21 @@ export async function POST(req: Request) {
       status: 413,
       headers,
     });
+  }
+
+  ensureStorageDirs();
+  try {
+    const stat = fs.statfsSync(STORAGE_ROOT);
+    const availableBytes = Number(stat.bavail) * Number(stat.bsize);
+    const safetyMarginBytes = 250 * 1024 * 1024;
+    if (availableBytes < uploadLength + safetyMarginBytes) {
+      return new NextResponse('Server storage is temporarily full. Please try again shortly.', {
+        status: 507,
+        headers,
+      });
+    }
+  } catch {
+    // Ignore on filesystems without statfs support
   }
 
   const id = uuidv4();

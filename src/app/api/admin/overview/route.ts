@@ -1,11 +1,33 @@
 import { NextResponse } from 'next/server';
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { prisma } from '@/lib/db';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { getIstDateString, getIstLastNDates } from '@/lib/time';
 import { FILES_DIR } from '@/lib/constants';
 import { ensureCleanupScheduler } from '@/lib/cleanup';
+
+async function getDirSizeBytes(dir: string): Promise<number> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir(dir);
+  } catch {
+    return 0;
+  }
+
+  let total = 0;
+  const BATCH_SIZE = 32;
+  for (let i = 0; i < entries.length; i += BATCH_SIZE) {
+    const batch = entries.slice(i, i + BATCH_SIZE);
+    const stats = await Promise.all(
+      batch.map((name) => fs.stat(path.join(dir, name)).catch(() => null))
+    );
+    for (const s of stats) {
+      if (s?.isFile()) total += s.size;
+    }
+  }
+  return total;
+}
 
 export async function GET() {
   if (!isAdminAuthenticated()) {
@@ -16,7 +38,7 @@ export async function GET() {
   const todayIst = getIstDateString();
   const last14 = getIstLastNDates(14);
 
-  const [shops, summaries, traffic, announcements, logs, settings, activeFilesCount] =
+  const [shops, summaries, traffic, announcements, logs, settings, activeFilesCount, activeDiskBytes] =
     await Promise.all([
       prisma.shop.findMany({
         orderBy: { createdAt: 'desc' },
@@ -36,19 +58,8 @@ export async function GET() {
       prisma.adminLog.findMany({ orderBy: { createdAt: 'desc' }, take: 50 }),
       prisma.globalSetting.findUnique({ where: { id: 1 } }),
       prisma.orderFile.count({ where: { isDeleted: false } }),
+      getDirSizeBytes(FILES_DIR),
     ]);
-
-  // Compute current disk bytes in FILES_DIR
-  let activeDiskBytes = 0;
-  if (fs.existsSync(FILES_DIR)) {
-    for (const f of fs.readdirSync(FILES_DIR)) {
-      try {
-        activeDiskBytes += fs.statSync(path.join(FILES_DIR, f)).size;
-      } catch {
-        // ignore
-      }
-    }
-  }
 
   // Per-shop aggregates
   const shopTotals = await prisma.dailySummary.groupBy({

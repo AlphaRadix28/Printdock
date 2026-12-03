@@ -11,6 +11,7 @@ import { getIstDateString } from './time';
 const globalForCron = globalThis as unknown as {
   cleanupStarted?: boolean;
   cleanupRunning?: boolean;
+  lastOrphanSweepAt?: number;
 };
 
 export async function runCleanupCycle() {
@@ -179,6 +180,54 @@ export async function runCleanupCycle() {
         where: { id: { in: oldThumbFiles.map((x) => x.id) } },
         data: { thumbnailName: null },
       });
+    }
+
+    // 7. Periodically sweep unreferenced orphaned files in FILES_DIR / THUMBS_DIR older than 24h
+    const lastSweep = globalForCron.lastOrphanSweepAt ?? 0;
+    if (now.getTime() - lastSweep >= 15 * 60 * 1000) {
+      globalForCron.lastOrphanSweepAt = now.getTime();
+      const orphanCutoffMs = now.getTime() - 24 * 60 * 60 * 1000;
+
+      const [referencedFiles, referencedOrders] = await Promise.all([
+        prisma.orderFile.findMany({
+          where: { OR: [{ isDeleted: false }, { thumbnailName: { not: null } }] },
+          select: { storedName: true, printableName: true, thumbnailName: true },
+        }),
+        prisma.printOrder.findMany({
+          where: { filesDeleted: false, idCardMergedPdf: { not: null } },
+          select: { idCardMergedPdf: true },
+        }),
+      ]);
+
+      const keepFiles = new Set<string>();
+      const keepThumbs = new Set<string>();
+      for (const rf of referencedFiles) {
+        keepFiles.add(path.basename(rf.storedName));
+        if (rf.printableName) keepFiles.add(path.basename(rf.printableName));
+        if (rf.thumbnailName) keepThumbs.add(path.basename(rf.thumbnailName));
+      }
+      for (const ro of referencedOrders) {
+        if (ro.idCardMergedPdf) keepFiles.add(path.basename(ro.idCardMergedPdf));
+      }
+
+      for (const [dir, keepSet] of [
+        [FILES_DIR, keepFiles],
+        [THUMBS_DIR, keepThumbs],
+      ] as const) {
+        if (!fs.existsSync(dir)) continue;
+        for (const entry of fs.readdirSync(dir)) {
+          if (keepSet.has(entry)) continue;
+          const full = path.join(dir, entry);
+          try {
+            const stat = fs.statSync(full);
+            if (stat.isFile() && stat.mtimeMs < orphanCutoffMs) {
+              fs.unlinkSync(full);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
     }
   } catch (err) {
     console.error('[Printdock Cleanup Error]', err);

@@ -8,11 +8,10 @@ prisma/*.db-wal
 prisma/*.db-shm
 .env
 .env.local
-tsconfig.tsbuildinfo
 .DS_Store
 src/.DS_Store
 .next-verify/
-tsconfig.tsbuildinfo
-
+IMPLEMENTATION_README.md
+GEMINI.md
 tsconfig.tsbuildinfo
 .DS_Store

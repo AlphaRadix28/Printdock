@@ -30,6 +30,8 @@ model Shop {
   maxOrderSizeMb    Int?
   allowedPaperSizes String         @default("[\"A4\",\"Passport Size\",\"A3\",\"A5\",\"Letter\",\"Legal\",\"4x6 Photo\",\"5x7 Photo\",\"Stamp Size\",\"B4\",\"B5\",\"Executive\"]")
   sessionVersion    Int            @default(1)
+  lastOrderNumber   Int            @default(0)
+  lastQueuePosition Int            @default(0)
   resetToken        String?
   resetTokenExpires DateTime?
   createdAt         DateTime       @default(now())
@@ -98,6 +100,7 @@ model OrderFile {
   createdAt     DateTime   @default(now())
 
   @@index([orderId])
+  @@index([isDeleted, createdAt])
 }
 
 model DailySummary {
