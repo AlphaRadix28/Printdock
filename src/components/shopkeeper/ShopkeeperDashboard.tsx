@@ -183,7 +183,8 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
   const rejectDialogRef = useRef<HTMLDialogElement>(null);
   const shopHubDialogRef = useRef<HTMLDialogElement>(null);
 
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [nowTick, setNowTick] = useState(0);
+  const [clientOrigin, setClientOrigin] = useState('');
   const [hubTab, setHubTab] = useState<'account' | 'settings' | 'poster'>('account');
   const [hubMsg, setHubMsg] = useState('');
   const [hubErr, setHubErr] = useState('');
@@ -221,6 +222,11 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [actionWarning, setActionWarning] = useState('');
+  const [pendingConfirmFileIds, setPendingConfirmFileIds] = useState<Set<string>>(() => new Set());
+  const [pendingConfirmIdCardOrderIds, setPendingConfirmIdCardOrderIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [confirmingKey, setConfirmingKey] = useState<string | null>(null);
 
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const firstFetchDoneRef = useRef(false);
@@ -251,8 +257,10 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
     attachLightDismiss(shopHubDialogRef.current);
   }, [attachLightDismiss]);
 
-  // Tick every 5s to auto-expire announcements after their configured post-login minutes
+  // Tick every 5s to auto-expire announcements and avoid SSR/client hydration mismatches
   useEffect(() => {
+    setNowTick(Date.now());
+    setClientOrigin(window.location.origin);
     const t = setInterval(() => setNowTick(Date.now()), 5000);
     return () => clearInterval(t);
   }, []);
@@ -439,71 +447,126 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
     void fetchOrders();
   }
 
-  function printUrlInNewTab(url: string, onServed?: () => void) {
+  function printUrlInNewTab(url: string, onOpened?: () => void) {
     setActionWarning('');
     const win = window.open(url, '_blank');
-    if (!win) {
-      setActionWarning(
-        'Popups are blocked! Allow popups for Printdock in your browser address bar to print files — your file was NOT deleted.'
+    if (win) {
+      try {
+        win.opener = null;
+      } catch {
+        // ignore cross-origin restrictions
+      }
+      win.addEventListener(
+        'load',
+        () => {
+          setTimeout(() => {
+            try {
+              win.focus();
+              win.print();
+            } catch {
+              // user can still press Ctrl+P in new tab
+            }
+          }, 200);
+        },
+        { once: true }
       );
-      return;
+    } else {
+      setActionWarning(
+        'Note: browser opened without returning a tab handle. If no print tab appeared, allow popups and click Print again — your file was NOT deleted.'
+      );
     }
-    try {
-      win.opener = null;
-    } catch {
-      // ignore cross-origin restrictions
-    }
-    let settled = false;
-    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      if (fallbackTimer) clearTimeout(fallbackTimer);
-      onServed?.();
-    };
-    win.addEventListener('afterprint', done, { once: true });
-    win.addEventListener('load', () => {
-      setTimeout(() => {
-        try {
-          win.focus();
-          win.print();
-        } catch {
-          // user can still press Ctrl+P in new tab
-        }
-        done();
-      }, 350);
-    });
-    // Generous fallback for large PDFs where browser PDF viewer delays/suppresses load event
-    fallbackTimer = setTimeout(done, 15000);
+    onOpened?.();
   }
 
-  async function handlePrintFile(orderId: string, file: OrderFileDto) {
+  function handlePrintFile(orderId: string, file: OrderFileDto) {
     printUrlInNewTab(`/api/files/${file.id}?mode=print`, () => {
-      void (async () => {
-        await fetch(`/api/shop/orders/${orderId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'mark_file_printed', fileId: file.id }),
-        });
-        void fetchOrders();
-      })();
+      setPendingConfirmFileIds((prev) => {
+        const next = new Set(prev);
+        next.add(file.id);
+        return next;
+      });
     });
   }
 
-  async function handlePrintMergedIdCard(order: OrderDto) {
+  async function confirmFilePrinted(orderId: string, fileId: string) {
+    const key = `file:${fileId}`;
+    setConfirmingKey(key);
+    setActionWarning('');
+    try {
+      const res = await fetch(`/api/shop/orders/${orderId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mark_file_printed', fileId }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setActionWarning(data.error || 'Could not confirm print status.');
+        return;
+      }
+      setPendingConfirmFileIds((prev) => {
+        const next = new Set(prev);
+        next.delete(fileId);
+        return next;
+      });
+      if (previewFile?.id === fileId) {
+        previewDialogRef.current?.close();
+        setPreviewFile(null);
+      }
+      await fetchOrders({ force: true, includeCompleted: completedExpanded });
+    } finally {
+      setConfirmingKey((cur) => (cur === key ? null : cur));
+    }
+  }
+
+  function dismissPrintConfirmation(fileId: string) {
+    setPendingConfirmFileIds((prev) => {
+      const next = new Set(prev);
+      next.delete(fileId);
+      return next;
+    });
+  }
+
+  function handlePrintMergedIdCard(order: OrderDto) {
     printUrlInNewTab(`/api/files/${order.id}?mode=idcard`, () => {
-      void (async () => {
-        for (const f of order.files) {
-          if (f.status !== 'printed') {
-            await fetch(`/api/shop/orders/${order.id}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'mark_file_printed', fileId: f.id }),
-            });
-          }
-        }
-        void fetchOrders();
-      })();
+      setPendingConfirmIdCardOrderIds((prev) => {
+        const next = new Set(prev);
+        next.add(order.id);
+        return next;
+      });
+    });
+  }
+
+  async function confirmIdCardPrinted(orderId: string) {
+    const key = `idcard:${orderId}`;
+    setConfirmingKey(key);
+    setActionWarning('');
+    try {
+      const res = await fetch(`/api/shop/orders/${orderId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mark_idcard_printed' }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setActionWarning(data.error || 'Could not confirm ID card print status.');
+        return;
+      }
+      setPendingConfirmIdCardOrderIds((prev) => {
+        const next = new Set(prev);
+        next.delete(orderId);
+        return next;
+      });
+      await fetchOrders({ force: true, includeCompleted: completedExpanded });
+    } finally {
+      setConfirmingKey((cur) => (cur === key ? null : cur));
+    }
+  }
+
+  function dismissIdCardConfirmation(orderId: string) {
+    setPendingConfirmIdCardOrderIds((prev) => {
+      const next = new Set(prev);
+      next.delete(orderId);
+      return next;
     });
   }
 
@@ -728,8 +791,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
     .map((w) => w[0]?.toUpperCase() || '')
     .join('');
 
-  const customerUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}/shop/${shop.slug}` : `/shop/${shop.slug}`;
+  const customerUrl = clientOrigin ? `${clientOrigin}/shop/${shop.slug}` : `/shop/${shop.slug}`;
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
@@ -1255,27 +1317,66 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
               {/* ID Card Merged Print Banner */}
               {selectedOrder.orderType === 'id_card' && (selectedOrder.hasMergedIdPdf || selectedOrder.isIdCardPreparing) && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 p-4 text-white">
-                  <div>
-                    <p className="font-bold text-sm">
-                      {selectedOrder.hasMergedIdPdf
-                        ? `2-in-1 A4 ID Card Sheet Ready (${selectedOrder.idCardType?.toUpperCase()} • ${
-                            selectedOrder.idCardLayout === 'side_by_side' ? 'Side-by-Side' : 'Stacked'
-                          })`
-                        : `Preparing 2-in-1 A4 ID Card Sheet (${selectedOrder.idCardType?.toUpperCase()})...`}
-                    </p>
-                    <p className="text-xs text-blue-100">
-                      {selectedOrder.idCardCopies} copy/copies •{' '}
-                      {selectedOrder.idCardPrintMode.toUpperCase()} • Dashed cut guides included
-                    </p>
+                <div className="rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 p-4 text-white space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-bold text-sm">
+                          {selectedOrder.hasMergedIdPdf
+                            ? `2-in-1 A4 ID Card Sheet Ready (${selectedOrder.idCardType?.toUpperCase()} • ${
+                                selectedOrder.idCardLayout === 'side_by_side' ? 'Side-by-Side' : 'Stacked'
+                              })`
+                            : `Preparing 2-in-1 A4 ID Card Sheet (${selectedOrder.idCardType?.toUpperCase()})...`}
+                        </p>
+                        {!selectedOrder.filesDeleted && selectedOrder.status !== 'done' && (
+                          <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold text-white">
+                            Not printed yet
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-blue-100">
+                        {selectedOrder.idCardCopies} copy/copies •{' '}
+                        {selectedOrder.idCardPrintMode.toUpperCase()} • Dashed cut guides included
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintMergedIdCard(selectedOrder)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-extrabold text-blue-700 shadow hover:bg-blue-50"
+                    >
+                      <Printer className="h-4 w-4" /> Print 2-in-1 A4 Sheet
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handlePrintMergedIdCard(selectedOrder)}
-                    className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-extrabold text-blue-700 shadow hover:bg-blue-50"
-                  >
-                    <Printer className="h-4 w-4" /> Print 2-in-1 A4 Sheet
-                  </button>
+
+                  {pendingConfirmIdCardOrderIds.has(selectedOrder.id) &&
+                    !selectedOrder.filesDeleted &&
+                    selectedOrder.status !== 'done' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/15 px-3 py-2 text-xs">
+                        <span className="font-medium text-blue-50">
+                          Print view opened. Confirm once pages finish printing:
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={confirmingKey === `idcard:${selectedOrder.id}`}
+                            onClick={() => confirmIdCardPrinted(selectedOrder.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-400 disabled:opacity-60"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {confirmingKey === `idcard:${selectedOrder.id}`
+                              ? 'Confirming...'
+                              : 'Printed successfully'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => dismissIdCardConfirmation(selectedOrder.id)}
+                            className="rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
+                          >
+                            Not printed yet
+                          </button>
+                        </div>
+                      </div>
+                    )}
                 </div>
               )}
 
@@ -1353,6 +1454,11 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                               Preparing PDF preview...
                             </span>
                           )}
+                          {file.status === 'pending' && !filesGone && (
+                            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-slate-200/80 dark:bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                              Not printed yet
+                            </span>
+                          )}
                           {file.status === 'printed' && (
                             <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-900 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                               <Check className="h-3 w-3" /> Printed
@@ -1365,6 +1471,36 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
                           )}
                         </div>
                       </div>
+
+                      {pendingConfirmFileIds.has(file.id) &&
+                        !filesGone &&
+                        file.status === 'pending' && (
+                          <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                              Print tab opened
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={confirmingKey === `file:${file.id}`}
+                                onClick={() => confirmFilePrinted(selectedOrder.id, file.id)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                {confirmingKey === `file:${file.id}`
+                                  ? 'Confirming...'
+                                  : 'Printed successfully'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => dismissPrintConfirmation(file.id)}
+                                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                              >
+                                Not printed yet
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                       {/* File Action Buttons */}
                       {!filesGone && file.status !== 'rejected' && (
@@ -1418,13 +1554,28 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
           </h1>
           <div className="flex items-center gap-2">
             {previewFile && selectedOrder && (
-              <button
-                type="button"
-                onClick={() => handlePrintFile(selectedOrder.id, previewFile)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-bold text-white"
-              >
-                <Printer className="h-3.5 w-3.5" /> Print
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handlePrintFile(selectedOrder.id, previewFile)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-bold text-white"
+                >
+                  <Printer className="h-3.5 w-3.5" /> Print
+                </button>
+                {pendingConfirmFileIds.has(previewFile.id) && previewFile.status === 'pending' && (
+                  <button
+                    type="button"
+                    disabled={confirmingKey === `file:${previewFile.id}`}
+                    onClick={() => confirmFilePrinted(selectedOrder.id, previewFile.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {confirmingKey === `file:${previewFile.id}`
+                      ? 'Confirming...'
+                      : 'Printed successfully'}
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"

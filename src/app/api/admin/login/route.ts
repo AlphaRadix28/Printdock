@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createAdminSessionCookie, safeStringEqual } from '@/lib/auth';
-import { verifyAdminCredentials } from '@/lib/admin-accounts';
+import { assertProductionAdminConfig, verifyAdminCredentials } from '@/lib/admin-accounts';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 
 const adminLoginSchema = z.object({
@@ -17,6 +17,7 @@ export async function POST(req: Request) {
   }
 
   try {
+    assertProductionAdminConfig();
     const raw = await req.json();
     const parsed = adminLoginSchema.safeParse(raw);
     if (!parsed.success) {

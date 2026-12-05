@@ -69,22 +69,30 @@ export async function runCleanupCycle() {
 
     for (const order of staleUnread) {
       const deleteAt = new Date(now.getTime() + RETENTION_MS.DELETE_AFTER_DONE_OR_REJECT);
-      await prisma.printOrder.update({
-        where: { id: order.id },
-        data: {
-          status: 'rejected',
-          rejectReason: 'Auto-rejected: order was not opened within 2 hours',
-          isRead: true,
-          deleteFilesAt: deleteAt,
-        },
+      const transitioned = await prisma.$transaction(async (tx) => {
+        const res = await tx.printOrder.updateMany({
+          where: { id: order.id, status: 'new', openedAt: null },
+          data: {
+            status: 'rejected',
+            rejectReason: 'Auto-rejected: order was not opened within 2 hours',
+            isRead: true,
+            deleteFilesAt: deleteAt,
+          },
+        });
+        if (res.count !== 1) return false;
+
+        await recordOrderStatusChangeInSummary(
+          {
+            shopId: order.shopId,
+            dateIst: getIstDateString(order.createdAt),
+            previousStatus: order.status,
+            newStatus: 'rejected',
+          },
+          tx
+        );
+        return true;
       });
-      await recordOrderStatusChangeInSummary({
-        shopId: order.shopId,
-        dateIst: getIstDateString(order.createdAt),
-        previousStatus: order.status,
-        newStatus: 'rejected',
-      });
-      if (order.shop.slug) {
+      if (transitioned && order.shop.slug) {
         upsertTrackingStatus({
           trackingToken: order.trackingToken,
           orderId: order.id,
@@ -109,37 +117,59 @@ export async function runCleanupCycle() {
     });
 
     for (const order of abandonedOrders) {
-      for (const f of order.files) {
-        safeDeleteFile(FILES_DIR, f.storedName);
-        if (f.printableName && f.printableName !== f.storedName) {
-          safeDeleteFile(FILES_DIR, f.printableName);
-        }
-        safeDeleteFile(THUMBS_DIR, f.thumbnailName);
-      }
-      safeDeleteFile(FILES_DIR, order.idCardMergedPdf);
-
-      await prisma.$transaction([
-        prisma.orderFile.updateMany({
-          where: { orderId: order.id },
-          data: { isDeleted: true, thumbnailName: null },
-        }),
-        prisma.printOrder.update({
-          where: { id: order.id },
+      const transitioned = await prisma.$transaction(async (tx) => {
+        const res = await tx.printOrder.updateMany({
+          where: {
+            id: order.id,
+            status: { in: ['new', 'accepted', 'printing'] },
+            filesDeleted: false,
+          },
           data: {
             status: 'rejected',
             rejectReason: 'Expired: unprinted order deleted after 12 hours',
             isRead: true,
             filesDeleted: true,
           },
-        }),
-      ]);
+        });
+        if (res.count !== 1) return false;
 
-      await recordOrderStatusChangeInSummary({
-        shopId: order.shopId,
-        dateIst: getIstDateString(order.createdAt),
-        previousStatus: order.status,
-        newStatus: 'rejected',
+        await tx.orderFile.updateMany({
+          where: { orderId: order.id },
+          data: { isDeleted: true, thumbnailName: null },
+        });
+        await recordOrderStatusChangeInSummary(
+          {
+            shopId: order.shopId,
+            dateIst: getIstDateString(order.createdAt),
+            previousStatus: order.status,
+            newStatus: 'rejected',
+          },
+          tx
+        );
+        return true;
       });
+
+      if (transitioned) {
+        for (const f of order.files) {
+          safeDeleteFile(FILES_DIR, f.storedName);
+          if (f.printableName && f.printableName !== f.storedName) {
+            safeDeleteFile(FILES_DIR, f.printableName);
+          }
+          safeDeleteFile(THUMBS_DIR, f.thumbnailName);
+        }
+        safeDeleteFile(FILES_DIR, order.idCardMergedPdf);
+        if (order.shop.slug) {
+          upsertTrackingStatus({
+            trackingToken: order.trackingToken,
+            orderId: order.id,
+            shopSlug: order.shop.slug,
+            orderNumber: order.orderNumber,
+            status: 'rejected',
+            rejectReason: 'Expired: unprinted order deleted after 12 hours',
+            fileCount: order.files.length,
+          });
+        }
+      }
     }
 
     // 4. Clean up orphaned tus temp files older than 2 hours

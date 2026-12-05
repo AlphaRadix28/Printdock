@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import fs from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
@@ -17,7 +16,14 @@ import {
   verifyMagicBytes,
 } from '@/lib/file-processor';
 import { enqueueOrderProcessing } from '@/lib/background-jobs';
-import { deleteTusUpload, getTusPaths, isValidTusId, readTusMeta } from '@/lib/tus-store';
+import {
+  ClaimedTusUpload,
+  claimTusUpload,
+  discardClaimedTusUpload,
+  finalizeClaimedTusUpload,
+  isValidTusId,
+  restoreClaimedTusUpload,
+} from '@/lib/tus-store';
 import { upsertTrackingStatus } from '@/lib/tracking-db';
 import { recordOrderStatusChangeInSummary } from '@/lib/daily-summary';
 import { getIstDateString } from '@/lib/time';
@@ -65,7 +71,40 @@ export async function POST(req: Request) {
     }
 
     if (action === 'cancel') {
+      if (order.status === 'cancelled') {
+        return NextResponse.json({ ok: true, status: 'cancelled', idempotent: true });
+      }
       if (order.status !== 'new') {
+        return NextResponse.json(
+          { error: 'Cannot cancel because the shopkeeper has already opened/accepted your order.' },
+          { status: 400 }
+        );
+      }
+
+      const cancelled = await prisma.$transaction(async (tx) => {
+        const res = await tx.printOrder.updateMany({
+          where: { id: order.id, status: 'new' },
+          data: { status: 'cancelled', isRead: true, filesDeleted: true },
+        });
+        if (res.count !== 1) return false;
+
+        await tx.orderFile.updateMany({
+          where: { orderId: order.id },
+          data: { isDeleted: true, thumbnailName: null },
+        });
+        await recordOrderStatusChangeInSummary(
+          {
+            shopId: order.shopId,
+            dateIst: getIstDateString(order.createdAt),
+            previousStatus: 'new',
+            newStatus: 'cancelled',
+          },
+          tx
+        );
+        return true;
+      });
+
+      if (!cancelled) {
         return NextResponse.json(
           { error: 'Cannot cancel because the shopkeeper has already opened/accepted your order.' },
           { status: 400 }
@@ -80,21 +119,6 @@ export async function POST(req: Request) {
         safeDeleteFile(THUMBS_DIR, f.thumbnailName);
       }
       safeDeleteFile(FILES_DIR, order.idCardMergedPdf);
-
-      await prisma.$transaction([
-        prisma.orderFile.updateMany({ where: { orderId: order.id }, data: { isDeleted: true, thumbnailName: null } }),
-        prisma.printOrder.update({
-          where: { id: order.id },
-          data: { status: 'cancelled', isRead: true, filesDeleted: true },
-        }),
-      ]);
-
-      await recordOrderStatusChangeInSummary({
-        shopId: order.shopId,
-        dateIst: getIstDateString(order.createdAt),
-        previousStatus: order.status,
-        newStatus: 'cancelled',
-      });
 
       if (order.shop.slug) {
         upsertTrackingStatus({
@@ -125,138 +149,227 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Please select at least one file.' }, { status: 400 });
       }
 
+      const tusIds = files.map((f) => f.tusId);
+      if (new Set(tusIds).size !== tusIds.length) {
+        return NextResponse.json(
+          { error: 'Duplicate upload IDs are not allowed.' },
+          { status: 400 }
+        );
+      }
+
       const globalSettings = await prisma.globalSetting.findUnique({ where: { id: 1 } });
       const maxOrderMb =
         order.shop.maxOrderSizeMb ?? globalSettings?.defaultMaxOrderMb ?? DEFAULT_MAX_ORDER_MB;
       const maxOrderBytes = maxOrderMb * 1024 * 1024;
 
-      let addedBytes = 0;
-      for (const f of files) {
-        const meta = readTusMeta(f.tusId);
-        if (!meta || meta.offset !== meta.uploadLength) {
-          return NextResponse.json({ error: 'One or more uploads are incomplete.' }, { status: 400 });
-        }
-        if (order.shop.slug && meta.shopSlug !== order.shop.slug) {
-          return NextResponse.json({ error: 'Upload does not belong to this shop.' }, { status: 403 });
-        }
-        addedBytes += meta.uploadLength;
-      }
-
-      const baseBytes = action === 'resubmit' ? 0 : Number(order.totalBytes);
-      if (baseBytes + addedBytes > maxOrderBytes) {
-        return NextResponse.json(
-          { error: `Order exceeds ${maxOrderMb}MB combined limit.` },
-          { status: 413 }
-        );
-      }
-
-      // If resubmitting, clear old files
-      if (action === 'resubmit') {
-        for (const oldF of order.files) {
-          safeDeleteFile(FILES_DIR, oldF.storedName);
-          if (oldF.printableName && oldF.printableName !== oldF.storedName) {
-            safeDeleteFile(FILES_DIR, oldF.printableName);
-          }
-          safeDeleteFile(THUMBS_DIR, oldF.thumbnailName);
-        }
-        await prisma.orderFile.deleteMany({ where: { orderId: order.id } });
-      }
-
-      let addedPages = 0;
-      let addedBw = 0;
-      let addedColor = 0;
-
+      const claimedUploads: ClaimedTusUpload[] = [];
+      const restoreAllClaims = () => {
+        for (const c of claimedUploads) restoreClaimedTusUpload(c);
+        claimedUploads.length = 0;
+      };
       const movedStoredNames: string[] = [];
-      const newFilesData = [];
-      for (const f of files) {
-        const meta = readTusMeta(f.tusId)!;
-        const { dataPath } = getTusPaths(f.tusId);
-        const sig = await verifyMagicBytes(dataPath, meta.filename);
-        if (!sig.valid) {
-          for (const moved of movedStoredNames) safeDeleteFile(FILES_DIR, moved);
+      const cleanupNewOnFailure = () => {
+        for (const moved of movedStoredNames) safeDeleteFile(FILES_DIR, moved);
+        for (const c of claimedUploads) discardClaimedTusUpload(c);
+        claimedUploads.length = 0;
+      };
+
+      try {
+        let addedBytes = 0;
+        for (const f of files) {
+          const claimRes = claimTusUpload(f.tusId);
+          if (!claimRes.ok) {
+            restoreAllClaims();
+            return NextResponse.json(
+              { error: claimRes.error },
+              { status: claimRes.reason === 'already_claimed' ? 409 : 400 }
+            );
+          }
+          claimedUploads.push(claimRes.claim);
+          addedBytes += claimRes.claim.meta.uploadLength;
+        }
+
+        for (const claim of claimedUploads) {
+          if (order.shop.slug && claim.meta.shopSlug !== order.shop.slug) {
+            restoreAllClaims();
+            return NextResponse.json({ error: 'Upload does not belong to this shop.' }, { status: 403 });
+          }
+        }
+
+        const baseBytes = action === 'resubmit' ? 0 : Number(order.totalBytes);
+        if (baseBytes + addedBytes > maxOrderBytes) {
+          restoreAllClaims();
           return NextResponse.json(
-            { error: `${meta.filename}: ${sig.error || 'Unsupported file'}` },
-            { status: 400 }
+            { error: `Order exceeds ${maxOrderMb}MB combined limit.` },
+            { status: 413 }
           );
         }
 
-        const storedName = `${uuidv4()}.${sig.ext}`;
-        const finalPath = path.join(FILES_DIR, storedName);
-        fs.renameSync(dataPath, finalPath);
-        movedStoredNames.push(storedName);
-        deleteTusUpload(f.tusId);
-
-        const isOffice = OFFICE_EXTENSIONS.has(sig.ext);
-        const printableName: string | null = isOffice ? null : storedName;
-        let pageCount = 1;
-
-        if (sig.ext === 'pdf' && meta.uploadLength <= 20 * 1024 * 1024) {
-          pageCount = await countPdfPages(finalPath);
+        // Validate every magic-byte signature BEFORE moving files or deleting old resubmission files
+        const validatedSigs: Array<Awaited<ReturnType<typeof verifyMagicBytes>>> = [];
+        for (let i = 0; i < files.length; i++) {
+          const claim = claimedUploads[i];
+          const sig = await verifyMagicBytes(claim.claimedDataPath, claim.meta.filename);
+          if (!sig.valid) {
+            for (let j = 0; j < claimedUploads.length; j++) {
+              if (j === i) discardClaimedTusUpload(claimedUploads[j]);
+              else restoreClaimedTusUpload(claimedUploads[j]);
+            }
+            claimedUploads.length = 0;
+            return NextResponse.json(
+              { error: `${claim.meta.filename}: ${sig.error || 'Unsupported file'}` },
+              { status: 400 }
+            );
+          }
+          validatedSigs.push(sig);
         }
 
-        const thumbnailName: string | null = null;
-        const effPages = pageCount * f.copies;
-        addedPages += effPages;
-        if (f.printMode === 'color') addedColor += effPages;
-        else addedBw += effPages;
+        let addedPages = 0;
+        let addedBw = 0;
+        let addedColor = 0;
 
-        newFilesData.push({
-          orderId: order.id,
-          originalName: meta.filename,
-          storedName,
-          printableName,
-          thumbnailName,
-          mimeType: sig.mime,
-          sizeBytes: BigInt(meta.uploadLength),
-          pageCount,
-          copies: f.copies,
-          printMode: f.printMode,
-          duplex: f.duplex,
-          pageRange: f.pageRange?.trim() || null,
-          paperSize: f.paperSize,
-          fileRole: 'document',
+        const newFilesData: Array<{
+          orderId: string;
+          originalName: string;
+          storedName: string;
+          printableName: string | null;
+          thumbnailName: string | null;
+          mimeType: string;
+          sizeBytes: bigint;
+          pageCount: number;
+          copies: number;
+          printMode: string;
+          duplex: boolean;
+          pageRange: string | null;
+          paperSize: string;
+          fileRole: string;
+        }> = [];
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          const claim = claimedUploads[i];
+          const sig = validatedSigs[i];
+
+          const storedName = `${uuidv4()}.${sig.ext}`;
+          const finalPath = path.join(FILES_DIR, storedName);
+          finalizeClaimedTusUpload(claim, finalPath);
+          movedStoredNames.push(storedName);
+
+          const isOffice = OFFICE_EXTENSIONS.has(sig.ext);
+          const printableName: string | null = isOffice ? null : storedName;
+          let pageCount = 1;
+
+          if (sig.ext === 'pdf' && claim.meta.uploadLength <= 20 * 1024 * 1024) {
+            pageCount = await countPdfPages(finalPath);
+          }
+
+          const thumbnailName: string | null = null;
+          const effPages = pageCount * f.copies;
+          addedPages += effPages;
+          if (f.printMode === 'color') addedColor += effPages;
+          else addedBw += effPages;
+
+          newFilesData.push({
+            orderId: order.id,
+            originalName: claim.meta.filename,
+            storedName,
+            printableName,
+            thumbnailName,
+            mimeType: sig.mime,
+            sizeBytes: BigInt(claim.meta.uploadLength),
+            pageCount,
+            copies: f.copies,
+            printMode: f.printMode,
+            duplex: f.duplex,
+            pageRange: f.pageRange?.trim() || null,
+            paperSize: f.paperSize,
+            fileRole: 'document',
+          });
+        }
+        claimedUploads.length = 0;
+
+        const expectedStatus = action === 'resubmit' ? 'rejected' : 'new';
+        const txResult = await prisma.$transaction(async (tx) => {
+          const guardRes = await tx.printOrder.updateMany({
+            where: { id: order.id, status: expectedStatus },
+            data: {
+              status: 'new',
+              rejectReason: null,
+              isRead: false,
+              openedAt: null,
+              filesDeleted: false,
+              deleteFilesAt: null,
+              ...(action === 'resubmit' ? { idCardMergedPdf: null } : {}),
+              expiresAt: new Date(Date.now() + RETENTION_MS.ABANDONED_ORDER_DELETE),
+              totalBytes: BigInt(baseBytes + addedBytes),
+              totalPages: action === 'resubmit' ? addedPages : order.totalPages + addedPages,
+              bwPages: action === 'resubmit' ? addedBw : order.bwPages + addedBw,
+              colorPages: action === 'resubmit' ? addedColor : order.colorPages + addedColor,
+            },
+          });
+
+          if (guardRes.count !== 1) {
+            return null;
+          }
+
+          if (action === 'resubmit') {
+            await tx.orderFile.deleteMany({ where: { orderId: order.id } });
+          }
+          await tx.orderFile.createMany({ data: newFilesData });
+
+          return tx.printOrder.findUnique({
+            where: { id: order.id },
+            include: { files: true },
+          });
         });
-      }
 
-      await prisma.orderFile.createMany({ data: newFilesData });
+        if (!txResult) {
+          cleanupNewOnFailure();
+          return NextResponse.json(
+            {
+              error:
+                action === 'resubmit'
+                  ? 'Order can no longer be resubmitted.'
+                  : 'Order already accepted — please submit a new order.',
+            },
+            { status: 409 }
+          );
+        }
 
-      const updated = await prisma.printOrder.update({
-        where: { id: order.id },
-        data: {
-          status: 'new',
-          rejectReason: null,
-          isRead: false,
-          openedAt: null,
-          filesDeleted: false,
-          deleteFilesAt: null,
-          expiresAt: new Date(Date.now() + RETENTION_MS.ABANDONED_ORDER_DELETE),
-          totalBytes: BigInt(baseBytes + addedBytes),
-          totalPages: action === 'resubmit' ? addedPages : order.totalPages + addedPages,
-          bwPages: action === 'resubmit' ? addedBw : order.bwPages + addedBw,
-          colorPages: action === 'resubmit' ? addedColor : order.colorPages + addedColor,
-        },
-        include: { files: true },
-      });
+        // Only delete old rejected files AFTER new DB records and moves have safely committed
+        if (action === 'resubmit') {
+          for (const oldF of order.files) {
+            safeDeleteFile(FILES_DIR, oldF.storedName);
+            if (oldF.printableName && oldF.printableName !== oldF.storedName) {
+              safeDeleteFile(FILES_DIR, oldF.printableName);
+            }
+            safeDeleteFile(THUMBS_DIR, oldF.thumbnailName);
+          }
+          safeDeleteFile(FILES_DIR, order.idCardMergedPdf);
+        }
 
-      if (order.shop.slug) {
-        upsertTrackingStatus({
-          trackingToken: updated.trackingToken,
-          orderId: updated.id,
-          shopSlug: order.shop.slug,
-          orderNumber: updated.orderNumber,
-          status: 'new',
-          rejectReason: null,
-          fileCount: updated.files.length,
+        if (order.shop.slug) {
+          upsertTrackingStatus({
+            trackingToken: txResult.trackingToken,
+            orderId: txResult.id,
+            shopSlug: order.shop.slug,
+            orderNumber: txResult.orderNumber,
+            status: 'new',
+            rejectReason: null,
+            fileCount: txResult.files.length,
+          });
+        }
+
+        enqueueOrderProcessing(txResult.id);
+
+        return NextResponse.json({
+          ok: true,
+          status: txResult.status,
+          fileCount: txResult.files.length,
         });
+      } catch (innerErr) {
+        cleanupNewOnFailure();
+        throw innerErr;
       }
-
-      enqueueOrderProcessing(updated.id);
-
-      return NextResponse.json({
-        ok: true,
-        status: updated.status,
-        fileCount: updated.files.length,
-      });
     }
 
     return NextResponse.json({ error: 'Unknown action' }, { status: 400 });

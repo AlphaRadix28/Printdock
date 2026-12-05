@@ -12,6 +12,10 @@ if (!globalForRate.rateBuckets) {
   globalForRate.rateBuckets = buckets;
 }
 
+export function clearRateLimitBuckets() {
+  buckets.clear();
+}
+
 export function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
   // Prevent unbounded Map growth over long-running uptime
@@ -33,11 +37,19 @@ export function checkRateLimit(key: string, maxRequests: number, windowMs: numbe
 }
 
 export function getClientIp(req: Request): string {
-  const cfIp = req.headers.get('cf-connecting-ip');
-  if (cfIp) return cfIp.trim();
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) return forwarded.split(',')[0].trim();
-  const realIp = req.headers.get('x-real-ip');
-  if (realIp) return realIp.trim();
-  return '127.0.0.1';
+  // Only trust proxy forwarding headers when explicitly configured behind a reverse proxy
+  // that strips client-supplied headers and sets one canonical header.
+  if (process.env.TRUST_PROXY !== 'true') {
+    return 'direct-client';
+  }
+
+  const canonicalHeader = (process.env.TRUSTED_IP_HEADER || 'cf-connecting-ip').trim().toLowerCase();
+  const raw = req.headers.get(canonicalHeader);
+  if (!raw) {
+    return 'proxy-unknown';
+  }
+
+  const extracted = canonicalHeader === 'x-forwarded-for' ? raw.split(',')[0].trim() : raw.trim();
+  const clean = extracted.slice(0, 64);
+  return clean || 'proxy-unknown';
 }

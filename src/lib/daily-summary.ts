@@ -1,5 +1,8 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from './db';
 import { getIstDateString, getIstHourString } from './time';
+
+type SummaryDbClient = Prisma.TransactionClient | typeof prisma;
 
 function parseHourly(jsonStr: string | null | undefined): Record<string, number> {
   try {
@@ -55,19 +58,22 @@ export async function recordOrderCreatedInSummary(params: {
   });
 }
 
-export async function recordOrderStatusChangeInSummary(params: {
-  shopId: number;
-  dateIst: string;
-  previousStatus: string;
-  newStatus: 'done' | 'rejected' | 'cancelled';
-}) {
-  const existing = await prisma.dailySummary.findUnique({
+export async function recordOrderStatusChangeInSummary(
+  params: {
+    shopId: number;
+    dateIst: string;
+    previousStatus: string;
+    newStatus: 'done' | 'rejected' | 'cancelled';
+  },
+  dbClient: SummaryDbClient = prisma
+) {
+  const existing = await dbClient.dailySummary.findUnique({
     where: { shopId_dateIst: { shopId: params.shopId, dateIst: params.dateIst } },
   });
   if (!existing) return;
 
   const wasPending = ['new', 'accepted', 'printing'].includes(params.previousStatus);
-  await prisma.dailySummary.update({
+  await dbClient.dailySummary.update({
     where: { id: existing.id },
     data: {
       pendingOrders: wasPending && existing.pendingOrders > 0 ? { decrement: 1 } : undefined,

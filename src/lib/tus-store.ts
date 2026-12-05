@@ -124,6 +124,160 @@ export function writeTusMeta(meta: TusMeta) {
   fs.writeFileSync(metaPath, JSON.stringify(meta));
 }
 
+export interface ClaimedTusUpload {
+  id: string;
+  meta: TusMeta;
+  claimedDataPath: string;
+  claimedMetaPath: string;
+  originalDataPath: string;
+  originalMetaPath: string;
+}
+
+export type ClaimTusResult =
+  | { ok: true; claim: ClaimedTusUpload }
+  | { ok: false; reason: 'not_found' | 'already_claimed' | 'incomplete'; error: string };
+
+const globalForTus = globalThis as unknown as {
+  recentlyClaimedTusIds?: Map<string, number>;
+};
+
+function getRecentlyClaimedMap(): Map<string, number> {
+  if (!globalForTus.recentlyClaimedTusIds) {
+    globalForTus.recentlyClaimedTusIds = new Map<string, number>();
+  }
+  const map = globalForTus.recentlyClaimedTusIds;
+  if (map.size > 2000) {
+    const cutoff = Date.now() - 10 * 60 * 1000;
+    map.forEach((ts, k) => {
+      if (ts < cutoff) map.delete(k);
+    });
+  }
+  return map;
+}
+
+function hasClaimedArtifacts(safeId: string): boolean {
+  try {
+    if (!fs.existsSync(TUS_DIR)) return false;
+    const prefix = `${safeId}.`;
+    return fs.readdirSync(TUS_DIR).some(
+      (name) => name.startsWith(prefix) && name.includes('.claimed.')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function claimTusUpload(id: string): ClaimTusResult {
+  if (!isValidTusId(id)) {
+    return { ok: false, reason: 'not_found', error: 'Invalid upload ID' };
+  }
+  ensureStorageDirs();
+  const { safeId, dataPath, metaPath } = getTusPaths(id);
+  const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const claimedMetaPath = path.join(TUS_DIR, `${safeId}.json.claimed.${nonce}`);
+  const claimedDataPath = path.join(TUS_DIR, `${safeId}.claimed.${nonce}`);
+  const claimedMap = getRecentlyClaimedMap();
+
+  try {
+    fs.renameSync(metaPath, claimedMetaPath);
+  } catch {
+    const recentTs = claimedMap.get(safeId);
+    const recentlyClaimed = Boolean(recentTs && Date.now() - recentTs < 10 * 60 * 1000);
+    if (recentlyClaimed || hasClaimedArtifacts(safeId)) {
+      return {
+        ok: false,
+        reason: 'already_claimed',
+        error: 'Upload has already been claimed by another submission.',
+      };
+    }
+    return { ok: false, reason: 'incomplete', error: 'One or more uploads are incomplete or missing.' };
+  }
+
+  let meta: TusMeta;
+  try {
+    meta = JSON.parse(fs.readFileSync(claimedMetaPath, 'utf8')) as TusMeta;
+  } catch {
+    try {
+      fs.unlinkSync(claimedMetaPath);
+    } catch {
+      // ignore
+    }
+    return { ok: false, reason: 'incomplete', error: 'Upload metadata is corrupted.' };
+  }
+
+  if (meta.offset !== meta.uploadLength) {
+    try {
+      fs.renameSync(claimedMetaPath, metaPath);
+    } catch {
+      // ignore
+    }
+    return { ok: false, reason: 'incomplete', error: 'One or more uploads are incomplete.' };
+  }
+
+  try {
+    fs.renameSync(dataPath, claimedDataPath);
+  } catch {
+    try {
+      fs.unlinkSync(claimedMetaPath);
+    } catch {
+      // ignore
+    }
+    return { ok: false, reason: 'not_found', error: 'Upload data file is missing.' };
+  }
+
+  claimedMap.set(safeId, Date.now());
+  return {
+    ok: true,
+    claim: {
+      id: safeId,
+      meta,
+      claimedDataPath,
+      claimedMetaPath,
+      originalDataPath: dataPath,
+      originalMetaPath: metaPath,
+    },
+  };
+}
+
+export function restoreClaimedTusUpload(claim: ClaimedTusUpload) {
+  getRecentlyClaimedMap().delete(claim.id);
+  try {
+    if (fs.existsSync(claim.claimedDataPath)) {
+      fs.renameSync(claim.claimedDataPath, claim.originalDataPath);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (fs.existsSync(claim.claimedMetaPath)) {
+      fs.renameSync(claim.claimedMetaPath, claim.originalMetaPath);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function discardClaimedTusUpload(claim: ClaimedTusUpload) {
+  for (const p of [claim.claimedDataPath, claim.claimedMetaPath]) {
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function finalizeClaimedTusUpload(claim: ClaimedTusUpload, destPath: string) {
+  fs.renameSync(claim.claimedDataPath, destPath);
+  try {
+    if (fs.existsSync(claim.claimedMetaPath)) {
+      fs.unlinkSync(claim.claimedMetaPath);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function deleteTusUpload(id: string) {
   const { dataPath, metaPath } = getTusPaths(id);
   if (fs.existsSync(dataPath)) {

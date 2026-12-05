@@ -1558,6 +1558,11 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
                               {state.status === 'compressing' ? 'Optimizing...' : `${state.progress}%`}
                             </div>
                           )}
+                          {state.status === 'ready' && (
+                            <span className="absolute top-1.5 right-1.5 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white shadow">
+                              Ready
+                            </span>
+                          )}
                           <input
                             type="file"
                             accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,image/jpeg,image/png,image/webp,image/tiff"

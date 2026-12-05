@@ -16,7 +16,7 @@ export function safeStringEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
-function getSecret(): string {
+export function assertProductionSessionConfig(): string {
   const secret = (process.env.SESSION_SECRET || '').trim();
   const isBuild = process.env.NEXT_PHASE === 'phase-production-build';
   if (process.env.NODE_ENV === 'production' && !isBuild) {
@@ -27,6 +27,10 @@ function getSecret(): string {
     }
   }
   return secret || 'printdock-dev-secret-change-in-production-32chars';
+}
+
+function getSecret(): string {
+  return assertProductionSessionConfig();
 }
 
 export async function hashPassword(password: string): Promise<string> {

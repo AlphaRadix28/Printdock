@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
@@ -18,7 +17,14 @@ import {
   verifyMagicBytes,
 } from '@/lib/file-processor';
 import { enqueueOrderProcessing } from '@/lib/background-jobs';
-import { deleteTusUpload, getTusPaths, isValidTusId, readTusMeta } from '@/lib/tus-store';
+import {
+  ClaimedTusUpload,
+  claimTusUpload,
+  discardClaimedTusUpload,
+  finalizeClaimedTusUpload,
+  isValidTusId,
+  restoreClaimedTusUpload,
+} from '@/lib/tus-store';
 import { upsertTrackingStatus } from '@/lib/tracking-db';
 import { recordOrderCreatedInSummary, recordTraffic } from '@/lib/daily-summary';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
@@ -117,10 +123,20 @@ export async function POST(req: Request) {
 
     const idCardMergedPdf: string | null = null;
     const movedStoredNames: string[] = [];
+    const claimedUploads: ClaimedTusUpload[] = [];
     const rollbackMoved = () => {
       for (const name of movedStoredNames) {
         safeDeleteFile(FILES_DIR, name);
       }
+      for (const claim of claimedUploads) {
+        discardClaimedTusUpload(claim);
+      }
+    };
+    const restoreAllClaims = () => {
+      for (const claim of claimedUploads) {
+        restoreClaimedTusUpload(claim);
+      }
+      claimedUploads.length = 0;
     };
 
     try {
@@ -129,48 +145,77 @@ export async function POST(req: Request) {
           return NextResponse.json({ error: 'Please upload at least one file.' }, { status: 400 });
         }
 
+        const tusIds = data.files.map((f) => f.tusId);
+        if (new Set(tusIds).size !== tusIds.length) {
+          return NextResponse.json(
+            { error: 'Duplicate upload IDs are not allowed in the same order.' },
+            { status: 400 }
+          );
+        }
+
         for (const f of data.files) {
-          const meta = readTusMeta(f.tusId);
-          if (!meta || meta.offset !== meta.uploadLength) {
-            return NextResponse.json({ error: 'One or more uploads are incomplete.' }, { status: 400 });
+          const claimRes = claimTusUpload(f.tusId);
+          if (!claimRes.ok) {
+            restoreAllClaims();
+            return NextResponse.json(
+              { error: claimRes.error },
+              { status: claimRes.reason === 'already_claimed' ? 409 : 400 }
+            );
           }
-          if (meta.shopSlug !== shop.slug) {
+          claimedUploads.push(claimRes.claim);
+          totalBytes += claimRes.claim.meta.uploadLength;
+        }
+
+        for (const claim of claimedUploads) {
+          if (claim.meta.shopSlug !== shop.slug) {
+            restoreAllClaims();
             return NextResponse.json({ error: 'Upload does not belong to this shop.' }, { status: 403 });
           }
-          totalBytes += meta.uploadLength;
         }
 
         if (totalBytes > maxOrderBytes) {
+          restoreAllClaims();
           return NextResponse.json(
             { error: `Combined order size exceeds ${maxOrderMb}MB limit.` },
             { status: 413 }
           );
         }
 
-        for (const f of data.files) {
-          const meta = readTusMeta(f.tusId)!;
-          const { dataPath } = getTusPaths(f.tusId);
-          const sig = await verifyMagicBytes(dataPath, meta.filename);
+        // Validate every magic-byte signature before moving any upload
+        const validatedSigs: Array<Awaited<ReturnType<typeof verifyMagicBytes>>> = [];
+        for (let i = 0; i < data.files.length; i++) {
+          const claim = claimedUploads[i];
+          const sig = await verifyMagicBytes(claim.claimedDataPath, claim.meta.filename);
           if (!sig.valid) {
-            rollbackMoved();
+            for (let j = 0; j < claimedUploads.length; j++) {
+              if (j === i) discardClaimedTusUpload(claimedUploads[j]);
+              else restoreClaimedTusUpload(claimedUploads[j]);
+            }
+            claimedUploads.length = 0;
             return NextResponse.json(
-              { error: `${meta.filename}: ${sig.error || 'Unsupported file'}` },
+              { error: `${claim.meta.filename}: ${sig.error || 'Unsupported file'}` },
               { status: 400 }
             );
           }
+          validatedSigs.push(sig);
+        }
+
+        for (let i = 0; i < data.files.length; i++) {
+          const f = data.files[i];
+          const claim = claimedUploads[i];
+          const sig = validatedSigs[i];
 
           const storedName = `${uuidv4()}.${sig.ext}`;
           const finalPath = path.join(FILES_DIR, storedName);
-          fs.renameSync(dataPath, finalPath);
+          finalizeClaimedTusUpload(claim, finalPath);
           movedStoredNames.push(storedName);
-          deleteTusUpload(f.tusId);
 
           const isOffice = OFFICE_EXTENSIONS.has(sig.ext);
           const printableName: string | null = isOffice ? null : storedName;
           let pageCount = 1;
 
           // Count small PDFs immediately; defer heavy >20MB PDFs, Office LibreOffice & Sharp thumbnails
-          if (sig.ext === 'pdf' && meta.uploadLength <= 20 * 1024 * 1024) {
+          if (sig.ext === 'pdf' && claim.meta.uploadLength <= 20 * 1024 * 1024) {
             pageCount = await countPdfPages(finalPath);
           }
 
@@ -181,12 +226,12 @@ export async function POST(req: Request) {
           else bwPages += effPages;
 
           preparedFiles.push({
-            originalName: meta.filename,
+            originalName: claim.meta.filename,
             storedName,
             printableName,
             thumbnailName,
             mimeType: sig.mime,
-            sizeBytes: BigInt(meta.uploadLength),
+            sizeBytes: BigInt(claim.meta.uploadLength),
             pageCount,
             copies: f.copies,
             printMode: f.printMode,
@@ -196,40 +241,68 @@ export async function POST(req: Request) {
             fileRole: 'document',
           });
         }
+        claimedUploads.length = 0;
       } else {
         // ID Card 2-in-1
         if (!data.idCard) {
           return NextResponse.json({ error: 'ID Card details missing.' }, { status: 400 });
         }
-        const frontMeta = readTusMeta(data.idCard.frontTusId);
-        const backMeta = readTusMeta(data.idCard.backTusId);
-        if (
-          !frontMeta ||
-          !backMeta ||
-          frontMeta.offset !== frontMeta.uploadLength ||
-          backMeta.offset !== backMeta.uploadLength
-        ) {
-          return NextResponse.json({ error: 'Both front and back ID uploads must finish.' }, { status: 400 });
+        if (data.idCard.frontTusId === data.idCard.backTusId) {
+          return NextResponse.json(
+            { error: 'Front and Back ID uploads must be distinct files.' },
+            { status: 400 }
+          );
         }
-        if (frontMeta.shopSlug !== shop.slug || backMeta.shopSlug !== shop.slug) {
+
+        const frontClaimRes = claimTusUpload(data.idCard.frontTusId);
+        if (!frontClaimRes.ok) {
+          return NextResponse.json(
+            { error: frontClaimRes.error },
+            { status: frontClaimRes.reason === 'already_claimed' ? 409 : 400 }
+          );
+        }
+        claimedUploads.push(frontClaimRes.claim);
+
+        const backClaimRes = claimTusUpload(data.idCard.backTusId);
+        if (!backClaimRes.ok) {
+          restoreAllClaims();
+          return NextResponse.json(
+            { error: backClaimRes.error },
+            { status: backClaimRes.reason === 'already_claimed' ? 409 : 400 }
+          );
+        }
+        claimedUploads.push(backClaimRes.claim);
+
+        const frontClaim = frontClaimRes.claim;
+        const backClaim = backClaimRes.claim;
+
+        if (frontClaim.meta.shopSlug !== shop.slug || backClaim.meta.shopSlug !== shop.slug) {
+          restoreAllClaims();
           return NextResponse.json({ error: 'Upload does not belong to this shop.' }, { status: 403 });
         }
 
-        totalBytes = frontMeta.uploadLength + backMeta.uploadLength;
+        totalBytes = frontClaim.meta.uploadLength + backClaim.meta.uploadLength;
         if (totalBytes > maxOrderBytes) {
+          restoreAllClaims();
           return NextResponse.json(
             { error: `Combined order size exceeds ${maxOrderMb}MB limit.` },
             { status: 413 }
           );
         }
-        const frontTus = getTusPaths(data.idCard.frontTusId);
-        const backTus = getTusPaths(data.idCard.backTusId);
 
-        const frontSig = await verifyMagicBytes(frontTus.dataPath, frontMeta.filename);
-        const backSig = await verifyMagicBytes(backTus.dataPath, backMeta.filename);
+        const frontSig = await verifyMagicBytes(frontClaim.claimedDataPath, frontClaim.meta.filename);
+        const backSig = await verifyMagicBytes(backClaim.claimedDataPath, backClaim.meta.filename);
 
         if (!frontSig.valid || !backSig.valid) {
-          return NextResponse.json({ error: 'ID card files must be valid JPG/PNG/WEBP/TIFF images.' }, { status: 400 });
+          if (!frontSig.valid) discardClaimedTusUpload(frontClaim);
+          else restoreClaimedTusUpload(frontClaim);
+          if (!backSig.valid) discardClaimedTusUpload(backClaim);
+          else restoreClaimedTusUpload(backClaim);
+          claimedUploads.length = 0;
+          return NextResponse.json(
+            { error: 'ID card files must be valid JPG/PNG/WEBP/TIFF images.' },
+            { status: 400 }
+          );
         }
 
         const frontStored = `${uuidv4()}.${frontSig.ext}`;
@@ -237,12 +310,11 @@ export async function POST(req: Request) {
         const frontPath = path.join(FILES_DIR, frontStored);
         const backPath = path.join(FILES_DIR, backStored);
 
-        fs.renameSync(frontTus.dataPath, frontPath);
+        finalizeClaimedTusUpload(frontClaim, frontPath);
         movedStoredNames.push(frontStored);
-        fs.renameSync(backTus.dataPath, backPath);
+        finalizeClaimedTusUpload(backClaim, backPath);
         movedStoredNames.push(backStored);
-        deleteTusUpload(data.idCard.frontTusId);
-        deleteTusUpload(data.idCard.backTusId);
+        claimedUploads.length = 0;
 
         const frontThumb: string | null = null;
         const backThumb: string | null = null;
@@ -253,12 +325,12 @@ export async function POST(req: Request) {
 
         preparedFiles.push(
           {
-            originalName: `Front - ${frontMeta.filename}`,
+            originalName: `Front - ${frontClaim.meta.filename}`,
             storedName: frontStored,
             printableName: idCardMergedPdf,
             thumbnailName: frontThumb,
             mimeType: frontSig.mime,
-            sizeBytes: BigInt(frontMeta.uploadLength),
+            sizeBytes: BigInt(frontClaim.meta.uploadLength),
             pageCount: 1,
             copies: data.idCard.copies,
             printMode: data.idCard.printMode,
@@ -268,12 +340,12 @@ export async function POST(req: Request) {
             fileRole: 'id_front',
           },
           {
-            originalName: `Back - ${backMeta.filename}`,
+            originalName: `Back - ${backClaim.meta.filename}`,
             storedName: backStored,
             printableName: idCardMergedPdf,
             thumbnailName: backThumb,
             mimeType: backSig.mime,
-            sizeBytes: BigInt(backMeta.uploadLength),
+            sizeBytes: BigInt(backClaim.meta.uploadLength),
             pageCount: 1,
             copies: data.idCard.copies,
             printMode: data.idCard.printMode,

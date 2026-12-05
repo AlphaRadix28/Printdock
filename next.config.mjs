@@ -25,6 +25,7 @@ const nextConfig = {
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
   experimental: {
+    instrumentationHook: true,
     serverComponentsExternalPackages: [
       'better-sqlite3',
       'sharp',
