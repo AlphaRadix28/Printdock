@@ -9,13 +9,20 @@ export async function GET(req: Request) {
   }
 
   const reqUrl = new URL(req.url);
-  const hasProxyHost = Boolean(req.headers.get('x-forwarded-host') || req.headers.get('cf-visitor'));
-  const forwardedHost =
-    req.headers.get('x-forwarded-host')?.split(',')[0].trim() || req.headers.get('host');
-  let proto = req.headers.get('x-forwarded-proto')?.split(',')[0].trim();
-  if (!proto) {
-    const cfVisitor = req.headers.get('cf-visitor');
-    if (cfVisitor?.includes('"https"')) proto = 'https';
+  const trustProxy = process.env.TRUST_PROXY === 'true';
+  const hasProxyHost =
+    trustProxy && Boolean(req.headers.get('x-forwarded-host') || req.headers.get('cf-visitor'));
+  const hostHeader = req.headers.get('host')?.trim();
+  const forwardedHost = trustProxy
+    ? req.headers.get('x-forwarded-host')?.split(',')[0].trim() || hostHeader
+    : hostHeader;
+  let proto: string | undefined;
+  if (trustProxy) {
+    proto = req.headers.get('x-forwarded-proto')?.split(',')[0].trim();
+    if (!proto) {
+      const cfVisitor = req.headers.get('cf-visitor');
+      if (cfVisitor?.includes('"https"')) proto = 'https';
+    }
   }
   const detectedOrigin = forwardedHost
     ? `${proto || reqUrl.protocol.replace(':', '')}://${forwardedHost}`

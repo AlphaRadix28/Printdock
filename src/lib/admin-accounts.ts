@@ -1,18 +1,4 @@
-import bcrypt from 'bcryptjs';
 import { safeStringEqual } from './auth';
-
-export interface DevAdminAccount {
-  username: string;
-  passwordHash: string;
-}
-
-// Development-only local convenience accounts (NEVER enabled when NODE_ENV === 'production')
-const DEV_ONLY_ADMINS: DevAdminAccount[] = [
-  {
-    username: 'kunal.admin',
-    passwordHash: '$2a$10$xyIWK0Hiv5YUI8nB07udGehFlS9gJgDkbsqXLv24ZggRrB5Edqvey',
-  },
-];
 
 const WEAK_PASSWORDS = new Set([
   'admin',
@@ -80,21 +66,18 @@ export async function verifyAdminCredentials(
     return null;
   }
 
-  // Non-production mode: allow env-configured admin or local dev fallback when enabled
+  // Non-production mode: authenticate strictly against .env admin credentials
   const envUser = (process.env.ADMIN_USERNAME || '').trim();
   const envPass = process.env.ADMIN_PASSWORD || '';
-  if (envUser && envPass && safeStringEqual(cleanUser, envUser) && safeStringEqual(password, envPass)) {
+  if (
+    envUser &&
+    envPass &&
+    envUser !== 'replace-with-admin-username' &&
+    !WEAK_PASSWORDS.has(envPass.toLowerCase()) &&
+    safeStringEqual(cleanUser, envUser) &&
+    safeStringEqual(password, envPass)
+  ) {
     return envUser;
-  }
-
-  if (process.env.DISABLE_HARDCODED_ADMINS === 'true') {
-    return null;
-  }
-
-  const matched = DEV_ONLY_ADMINS.find((a) => safeStringEqual(a.username, cleanUser));
-  if (matched) {
-    const ok = await bcrypt.compare(password, matched.passwordHash);
-    if (ok) return matched.username;
   }
 
   return null;

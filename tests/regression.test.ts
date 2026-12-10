@@ -679,6 +679,22 @@ test('6 & 7. Proxy IP rate-limit protection and production hardcoded admin refus
     // Env-backed admin succeeds
     const validEnvAdmin = await verifyAdminCredentials('prod.admin', 'VeryStrongProdPassword!99');
     assert.equal(validEnvAdmin, 'prod.admin');
+
+    // Spoofed X-Forwarded-Host + Origin cannot bypass TUS CORS when TRUST_PROXY is false
+    const spoofCors = await fetch(`${baseUrl}/api/upload`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://evil.example',
+        'X-Forwarded-Host': 'evil.example',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    assert.equal(spoofCors.status, 403);
+
+    // Unauthenticated requests to protected Shopkeeper/Admin endpoints are rejected
+    assert.equal((await fetch(`${baseUrl}/api/shop/orders`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/admin/overview`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/wrong-secret-path-check`)).status, 404);
   } finally {
     mutableEnv.TRUST_PROXY = origTrust;
     mutableEnv.TRUSTED_IP_HEADER = origHeader;

@@ -12,10 +12,12 @@ export default async function SecretAdminPage({
 }) {
   assertProductionAdminConfig();
   const { secret } = await params;
-  const envSecret = (process.env.ADMIN_SECRET_PATH || '').trim();
-  const expectedSecret =
-    envSecret || (process.env.NODE_ENV === 'production' ? '' : 'control-vault-77');
-  if (!expectedSecret || !safeStringEqual(secret, expectedSecret)) {
+  const expectedSecret = (process.env.ADMIN_SECRET_PATH || '').trim();
+  if (
+    !expectedSecret ||
+    expectedSecret === 'replace-with-random-secret-path' ||
+    !safeStringEqual(secret, expectedSecret)
+  ) {
     notFound();
   }
 
