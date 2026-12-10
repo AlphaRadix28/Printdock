@@ -5,8 +5,12 @@ import { STORAGE_ROOT } from '@/lib/constants';
 
 const SAFE_LOGO_NAME = /^[0-9a-f-]{8,64}\.png$/i;
 
-export async function GET(_req: Request, { params }: { params: { name: string } }) {
-  const rawName = params.name || '';
+export async function GET(
+  _req: Request,
+  { params }: { params: Promise<{ name: string }> }
+) {
+  const { name } = await params;
+  const rawName = name || '';
   if (!SAFE_LOGO_NAME.test(rawName)) {
     return new NextResponse('Not found', { status: 404 });
   }

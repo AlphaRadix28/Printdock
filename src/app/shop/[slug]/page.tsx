@@ -7,12 +7,17 @@ import { CustomerPrintApp } from '@/components/customer/CustomerPrintApp';
 
 export const dynamic = 'force-dynamic';
 
-export default async function ShopCustomerPage({ params }: { params: { slug: string } }) {
+export default async function ShopCustomerPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
   await ensurePrismaWal();
   ensureCleanupScheduler();
 
   const shop = await prisma.shop.findUnique({
-    where: { slug: params.slug },
+    where: { slug },
   });
 
   if (!shop) {
@@ -35,7 +40,7 @@ export default async function ShopCustomerPage({ params }: { params: { slug: str
         id: shop.id,
         name: shop.name,
         cityArea: shop.cityArea,
-        slug: shop.slug || params.slug,
+        slug: shop.slug || slug,
         logoPath: shop.logoPath,
         status: shop.status,
         isPaused: shop.isPaused,

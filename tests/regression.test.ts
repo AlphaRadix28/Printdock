@@ -37,18 +37,48 @@ function getFreePort(): Promise<number> {
   });
 }
 
-async function waitForHealth(baseUrl: string, timeoutMs = 20000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${baseUrl}/api/health`);
-      if (res.ok) return;
-    } catch {
-      // retry until ready
+const TEST_DIST_DIR = '.next-verify';
+
+async function waitForHealth(
+  baseUrl: string,
+  proc: ChildProcess,
+  getLogs: () => string,
+  timeoutMs = 20000
+) {
+  let exitInfo: string | null = null;
+  const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    exitInfo = `code=${code}, signal=${signal}`;
+  };
+  proc.once('exit', onExit);
+
+  try {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (exitInfo !== null) {
+        const logs = getLogs().trim();
+        throw new Error(
+          `Isolated test server exited early (${exitInfo}) before becoming healthy on ${baseUrl}${
+            logs ? `\n--- server output ---\n${logs}` : ''
+          }`
+        );
+      }
+      try {
+        const res = await fetch(`${baseUrl}/api/health`);
+        if (res.ok) return;
+      } catch {
+        // retry until ready
+      }
+      await new Promise((r) => setTimeout(r, 200));
     }
-    await new Promise((r) => setTimeout(r, 200));
+    const logs = getLogs().trim();
+    throw new Error(
+      `Isolated test server did not become healthy on ${baseUrl}${
+        logs ? `\n--- server output ---\n${logs}` : ''
+      }`
+    );
+  } finally {
+    proc.removeListener('exit', onExit);
   }
-  throw new Error(`Isolated test server did not become healthy on ${baseUrl}`);
 }
 
 async function buildSamplePdf(label: string, pages = 2): Promise<Buffer> {
@@ -172,30 +202,47 @@ before(async () => {
   const port = await getFreePort();
   baseUrl = `http://127.0.0.1:${port}`;
   const sessionSecret = crypto.randomBytes(32).toString('hex');
+  const nextBin = path.join(WORKDIR, 'node_modules/.bin/next');
+  const buildIdPath = path.join(WORKDIR, TEST_DIST_DIR, 'BUILD_ID');
+  const testEnv = {
+    ...process.env,
+    NODE_ENV: 'production' as const,
+    NEXT_DIST_DIR: TEST_DIST_DIR,
+    DATABASE_URL: dbUrl,
+    TRACKING_DB_PATH: trackingPath,
+    STORAGE_DIR: storageDir,
+    SESSION_SECRET: sessionSecret,
+    ADMIN_USERNAME: TEST_ADMIN_USER,
+    ADMIN_PASSWORD: TEST_ADMIN_PASS,
+    ADMIN_SECRET_PATH: TEST_ADMIN_SECRET,
+    NEXT_PUBLIC_APP_URL: baseUrl,
+    TRUST_PROXY: 'false',
+  };
 
-  serverProc = spawn(
-    path.join(WORKDIR, 'node_modules/.bin/next'),
-    ['start', '-H', '127.0.0.1', '-p', String(port)],
-    {
+  if (process.env.SKIP_TEST_BUILD !== '1' || !fs.existsSync(buildIdPath)) {
+    execFileSync(nextBin, ['build', '--webpack'], {
       cwd: WORKDIR,
-      env: {
-        ...process.env,
-        NODE_ENV: 'production',
-        DATABASE_URL: dbUrl,
-        TRACKING_DB_PATH: trackingPath,
-        STORAGE_DIR: storageDir,
-        SESSION_SECRET: sessionSecret,
-        ADMIN_USERNAME: TEST_ADMIN_USER,
-        ADMIN_PASSWORD: TEST_ADMIN_PASS,
-        ADMIN_SECRET_PATH: TEST_ADMIN_SECRET,
-        NEXT_PUBLIC_APP_URL: baseUrl,
-        TRUST_PROXY: 'false',
-      },
+      env: testEnv,
       stdio: 'pipe',
-    }
-  );
+    });
+  }
 
-  await waitForHealth(baseUrl);
+  let serverLogs = '';
+  serverProc = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(port)], {
+    cwd: WORKDIR,
+    env: testEnv,
+    stdio: 'pipe',
+  });
+  serverProc.stdout?.on('data', (chunk) => {
+    serverLogs += chunk.toString();
+    if (serverLogs.length > 8000) serverLogs = serverLogs.slice(-8000);
+  });
+  serverProc.stderr?.on('data', (chunk) => {
+    serverLogs += chunk.toString();
+    if (serverLogs.length > 8000) serverLogs = serverLogs.slice(-8000);
+  });
+
+  await waitForHealth(baseUrl, serverProc, () => serverLogs);
 
   const shopLogin = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
@@ -632,6 +679,22 @@ test('6 & 7. Proxy IP rate-limit protection and production hardcoded admin refus
     // Env-backed admin succeeds
     const validEnvAdmin = await verifyAdminCredentials('prod.admin', 'VeryStrongProdPassword!99');
     assert.equal(validEnvAdmin, 'prod.admin');
+
+    // Spoofed X-Forwarded-Host + Origin cannot bypass TUS CORS when TRUST_PROXY is false
+    const spoofCors = await fetch(`${baseUrl}/api/upload`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://evil.example',
+        'X-Forwarded-Host': 'evil.example',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    assert.equal(spoofCors.status, 403);
+
+    // Unauthenticated requests to protected Shopkeeper/Admin endpoints are rejected
+    assert.equal((await fetch(`${baseUrl}/api/shop/orders`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/admin/overview`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/wrong-secret-path-check`)).status, 404);
   } finally {
     mutableEnv.TRUST_PROXY = origTrust;
     mutableEnv.TRUSTED_IP_HEADER = origHeader;

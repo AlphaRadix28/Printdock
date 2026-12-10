@@ -115,7 +115,7 @@ export function createAdminSessionCookie(username = 'admin') {
 }
 
 export async function getAuthenticatedShop() {
-  const cookieStore = cookies();
+  const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
   const payload = verifyToken<{ shopId: number; v?: number }>(token);
   if (!payload?.shopId) return null;
@@ -128,16 +128,16 @@ export async function getAuthenticatedShop() {
   return shop;
 }
 
-export function getAuthenticatedAdmin(): { username: string } | null {
-  const cookieStore = cookies();
+export async function getAuthenticatedAdmin(): Promise<{ username: string } | null> {
+  const cookieStore = await cookies();
   const token = cookieStore.get(ADMIN_COOKIE)?.value;
   const payload = verifyToken<{ role: string; username?: string }>(token);
   if (payload?.role !== 'admin') return null;
   return { username: payload.username || 'admin' };
 }
 
-export function isAdminAuthenticated(): boolean {
-  return getAuthenticatedAdmin() !== null;
+export async function isAdminAuthenticated(): Promise<boolean> {
+  return (await getAuthenticatedAdmin()) !== null;
 }
 
 export function getShopCookieName() {

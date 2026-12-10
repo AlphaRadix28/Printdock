@@ -18,15 +18,19 @@ export async function OPTIONS(req: Request) {
   return new NextResponse(null, { status: 204, headers });
 }
 
-export async function HEAD(req: Request, { params }: { params: { id: string } }) {
+export async function HEAD(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
   const headers = getTusCorsHeaders(req);
   if (!headers) {
     return new NextResponse('Origin not allowed', { status: 403 });
   }
-  if (!isValidTusId(params.id)) {
+  if (!isValidTusId(id)) {
     return new NextResponse(null, { status: 400, headers });
   }
-  const meta = readTusMeta(params.id);
+  const meta = readTusMeta(id);
   if (!meta) {
     return new NextResponse(null, { status: 404, headers });
   }
@@ -40,7 +44,11 @@ export async function HEAD(req: Request, { params }: { params: { id: string } })
   });
 }
 
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
   const headers = getTusCorsHeaders(req);
   if (!headers) {
     return new NextResponse('Origin not allowed', { status: 403 });
@@ -55,11 +63,11 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return new NextResponse('Tus-Resumable: 1.0.0 required', { status: 412, headers });
   }
 
-  if (!isValidTusId(params.id)) {
+  if (!isValidTusId(id)) {
     return new NextResponse('Invalid upload ID', { status: 400, headers });
   }
 
-  const meta = readTusMeta(params.id);
+  const meta = readTusMeta(id);
   if (!meta) {
     return new NextResponse('Upload not found', { status: 404, headers });
   }
@@ -70,7 +78,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return new NextResponse('Offset mismatch', { status: 409, headers });
   }
 
-  const { dataPath } = getTusPaths(params.id);
+  const { dataPath } = getTusPaths(id);
   if (!fs.existsSync(dataPath)) {
     return new NextResponse('Upload file missing', { status: 404, headers });
   }
@@ -128,7 +136,11 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   });
 }
 
-export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+export async function DELETE(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
   const headers = getTusCorsHeaders(req);
   if (!headers) {
     return new NextResponse('Origin not allowed', { status: 403 });
@@ -139,10 +151,10 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     return new NextResponse('Rate limit exceeded', { status: 429, headers });
   }
 
-  if (!isValidTusId(params.id)) {
+  if (!isValidTusId(id)) {
     return new NextResponse('Invalid upload ID', { status: 400, headers });
   }
 
-  deleteTusUpload(params.id);
+  deleteTusUpload(id);
   return new NextResponse(null, { status: 204, headers });
 }

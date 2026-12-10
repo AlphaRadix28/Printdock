@@ -49,7 +49,11 @@ function deleteOrderDiskFiles(
   safeDeleteFile(FILES_DIR, idCardMergedPdf);
 }
 
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
   const shop = await getAuthenticatedShop();
   if (!shop || shop.status !== 'ACTIVE') {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -63,7 +67,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     }
 
     const order = await prisma.printOrder.findFirst({
-      where: { id: params.id, shopId: shop.id },
+      where: { id, shopId: shop.id },
       include: { files: true },
     });
     if (!order) {

@@ -259,18 +259,26 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
 
   // Tick every 5s to auto-expire announcements and avoid SSR/client hydration mismatches
   useEffect(() => {
-    setNowTick(Date.now());
-    setClientOrigin(window.location.origin);
+    const init = setTimeout(() => {
+      setNowTick(Date.now());
+      setClientOrigin(window.location.origin);
+    }, 0);
     const t = setInterval(() => setNowTick(Date.now()), 5000);
-    return () => clearInterval(t);
+    return () => {
+      clearTimeout(init);
+      clearInterval(t);
+    };
   }, []);
 
   useEffect(() => {
-    if (typeof Notification === 'undefined') {
-      setNotifPerm('unsupported');
-    } else {
-      setNotifPerm(Notification.permission);
-    }
+    const t = setTimeout(() => {
+      if (typeof Notification === 'undefined') {
+        setNotifPerm('unsupported');
+      } else {
+        setNotifPerm(Notification.permission);
+      }
+    }, 0);
+    return () => clearTimeout(t);
   }, []);
 
   const fetchOrders = useCallback(
@@ -347,7 +355,9 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
   );
 
   useEffect(() => {
-    void fetchOrders();
+    const initTimer = setTimeout(() => {
+      void fetchOrders();
+    }, 0);
     let hiddenTick = 0;
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) {
@@ -368,6 +378,7 @@ export function ShopkeeperDashboard({ initialShop }: { initialShop: ShopProfile 
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      clearTimeout(initTimer);
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };

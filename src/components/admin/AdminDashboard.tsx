@@ -5,13 +5,10 @@ import Link from 'next/link';
 import {
   Activity,
   BarChart2,
-  CheckCircle,
   Download,
   ExternalLink,
   Eye,
-  FileText,
   KeyRound,
-  Lock,
   LogOut,
   Megaphone,
   Plus,
@@ -20,9 +17,7 @@ import {
   Shield,
   Store,
   Trash2,
-  Users,
   X,
-  XCircle,
 } from 'lucide-react';
 import { PrintdockLogo } from '@/components/PrintdockLogo';
 import { formatAgo, formatBytes } from '@/lib/time';
@@ -212,9 +207,11 @@ export function AdminDashboard({
   }, []);
 
   useEffect(() => {
-    if (authed) {
+    if (!authed) return;
+    const t = setTimeout(() => {
       void loadOverview();
-    }
+    }, 0);
+    return () => clearTimeout(t);
   }, [authed, loadOverview]);
 
   async function handleLogin(e: React.FormEvent) {
