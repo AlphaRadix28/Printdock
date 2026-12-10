@@ -117,6 +117,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
   const [isDragging, setIsDragging] = useState(false);
   const startedUploadIdsRef = useRef<Set<string>>(new Set());
   const removedIdsRef = useRef<Set<string>>(new Set());
+  const localSeqRef = useRef(0);
   const idSideSeqRef = useRef<{ front: number; back: number }>({ front: 0, back: 0 });
 
   // ID Card 2-in-1 state
@@ -213,26 +214,29 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
 
   // Restore saved order token from localStorage on mount
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { trackingToken: string; orderNumber: number };
-        if (parsed.trackingToken) {
-          setTracking({
-            trackingToken: parsed.trackingToken,
-            orderNumber: parsed.orderNumber,
-            status: 'new',
-            rejectReason: null,
-            fileCount: 0,
-            canModify: false,
-            canResubmit: false,
-          });
-          void pollTracking(parsed.trackingToken);
+    const t = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { trackingToken: string; orderNumber: number };
+          if (parsed.trackingToken) {
+            setTracking({
+              trackingToken: parsed.trackingToken,
+              orderNumber: parsed.orderNumber,
+              status: 'new',
+              rejectReason: null,
+              fileCount: 0,
+              canModify: false,
+              canResubmit: false,
+            });
+            void pollTracking(parsed.trackingToken);
+          }
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
+    }, 0);
+    return () => clearTimeout(t);
   }, [storageKey, pollTracking]);
 
   // Auto-poll every 10 seconds while tab is visible and order is not terminal
@@ -405,7 +409,7 @@ export function CustomerPrintApp({ shop }: { shop: PublicShopData }) {
       }
       runningBytes += f.size;
 
-      const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const localId = `file-${++localSeqRef.current}`;
       const isImg = f.type.startsWith('image/');
       const previewUrl = isImg ? URL.createObjectURL(f) : null;
 

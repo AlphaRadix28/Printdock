@@ -12,12 +12,16 @@ function parseShopId(raw: string): number | null {
   return Number.isInteger(num) && num > 0 ? num : null;
 }
 
-export async function GET(_req: Request, { params }: { params: { id: string } }) {
-  if (!isAdminAuthenticated()) {
+export async function GET(
+  _req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const shopId = parseShopId(params.id);
+  const { id } = await params;
+  const shopId = parseShopId(id);
   if (!shopId) {
     return NextResponse.json({ error: 'Invalid shop ID' }, { status: 400 });
   }
@@ -100,12 +104,16 @@ const patchSchema = z.object({
   newPassword: z.string().min(6).max(128).optional(),
 });
 
-export async function PATCH(req: Request, { params }: { params: { id: string } }) {
-  if (!isAdminAuthenticated()) {
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const shopId = parseShopId(params.id);
+  const { id } = await params;
+  const shopId = parseShopId(id);
   if (!shopId) {
     return NextResponse.json({ error: 'Invalid shop ID' }, { status: 400 });
   }
@@ -201,12 +209,16 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   }
 }
 
-export async function DELETE(_req: Request, { params }: { params: { id: string } }) {
-  if (!isAdminAuthenticated()) {
+export async function DELETE(
+  _req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const shopId = parseShopId(params.id);
+  const { id } = await params;
+  const shopId = parseShopId(id);
   if (!shopId) {
     return NextResponse.json({ error: 'Invalid shop ID' }, { status: 400 });
   }

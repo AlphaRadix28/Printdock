@@ -41,7 +41,7 @@ Printdock solves the everyday bottleneck at local copy shops. Instead of having 
 
 ### Prerequisites
 
-* Node.js 18.x or 20.x
+* Node.js 22.x or 24.x
 * npm or pnpm
 
 ### Installation

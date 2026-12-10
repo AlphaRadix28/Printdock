@@ -10,6 +10,19 @@ type Step1Field = 'ownerName' | 'shopName' | 'email' | 'phone' | 'password';
 type Step2Field = 'address' | 'area' | 'city' | 'state' | 'pincode';
 type FieldName = Step1Field | Step2Field;
 
+const ALL_FIELD_NAMES = new Set<FieldName>([
+  'ownerName',
+  'shopName',
+  'email',
+  'phone',
+  'password',
+  'address',
+  'area',
+  'city',
+  'state',
+  'pincode',
+]);
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const INDIA_PHONE_RE = /^[6-9]\d{9}$/;
 const PINCODE_RE = /^[1-9]\d{5}$/;
@@ -44,18 +57,9 @@ export default function RequestAccessPage() {
 
   const step2HeadingRef = useRef<HTMLHeadingElement>(null);
 
-  const refs: Record<FieldName, React.RefObject<HTMLInputElement & HTMLSelectElement>> = {
-    ownerName: useRef(null),
-    shopName: useRef(null),
-    email: useRef(null),
-    phone: useRef(null),
-    password: useRef(null),
-    address: useRef(null),
-    area: useRef(null),
-    city: useRef(null),
-    state: useRef(null),
-    pincode: useRef(null),
-  };
+  function focusField(name: FieldName) {
+    document.getElementById(name)?.focus();
+  }
 
   function validateField(name: FieldName, value: string): string {
     const trimmed = value.trim();
@@ -138,7 +142,7 @@ export default function RequestAccessPage() {
       'password',
     ]);
     if (firstInvalid) {
-      refs[firstInvalid].current?.focus();
+      focusField(firstInvalid);
       return;
     }
     setStep(2);
@@ -153,7 +157,7 @@ export default function RequestAccessPage() {
 
     const firstInvalid = validateStepFields(['address', 'area', 'city', 'state', 'pincode']);
     if (firstInvalid) {
-      refs[firstInvalid].current?.focus();
+      focusField(firstInvalid);
       return;
     }
 
@@ -167,14 +171,14 @@ export default function RequestAccessPage() {
       const data = await res.json();
       if (!res.ok) {
         const f = data.field as FieldName | undefined;
-        if (f && f in refs) {
+        if (f && ALL_FIELD_NAMES.has(f)) {
           setFieldErrors((prev) => ({ ...prev, [f]: data.error }));
           setTouched((prev) => ({ ...prev, [f]: true }));
           if (['ownerName', 'shopName', 'email', 'phone', 'password'].includes(f)) {
             setStep(1);
-            setTimeout(() => refs[f].current?.focus(), 20);
+            setTimeout(() => focusField(f), 20);
           } else {
-            refs[f].current?.focus();
+            focusField(f);
           }
         } else {
           setServerError(data.error || 'Could not submit request.');
@@ -284,7 +288,6 @@ export default function RequestAccessPage() {
                   Owner Name <span aria-hidden="true">*</span>
                 </label>
                 <input
-                  ref={refs.ownerName}
                   id="ownerName"
                   name="ownerName"
                   required
@@ -314,7 +317,6 @@ export default function RequestAccessPage() {
                   Shop Name <span aria-hidden="true">*</span>
                 </label>
                 <input
-                  ref={refs.shopName}
                   id="shopName"
                   name="shopName"
                   required
@@ -343,7 +345,6 @@ export default function RequestAccessPage() {
                   Email Address <span aria-hidden="true">*</span>
                 </label>
                 <input
-                  ref={refs.email}
                   id="email"
                   name="email"
                   type="email"
@@ -386,7 +387,6 @@ export default function RequestAccessPage() {
                     +91
                   </span>
                   <input
-                    ref={refs.phone}
                     id="phone"
                     name="phone"
                     type="tel"
@@ -428,7 +428,6 @@ export default function RequestAccessPage() {
                 </p>
                 <div className="relative">
                   <input
-                    ref={refs.password}
                     id="password"
                     name="password"
                     type={showPass ? 'text' : 'password'}
@@ -511,7 +510,6 @@ export default function RequestAccessPage() {
                   Shop / Street Address <span aria-hidden="true">*</span>
                 </label>
                 <input
-                  ref={refs.address}
                   id="address"
                   name="address"
                   required
@@ -542,7 +540,6 @@ export default function RequestAccessPage() {
                     Area / Locality <span aria-hidden="true">*</span>
                   </label>
                   <input
-                    ref={refs.area}
                     id="area"
                     name="area"
                     required
@@ -571,7 +568,6 @@ export default function RequestAccessPage() {
                     City <span aria-hidden="true">*</span>
                   </label>
                   <input
-                    ref={refs.city}
                     id="city"
                     name="city"
                     required
@@ -603,7 +599,6 @@ export default function RequestAccessPage() {
                     State <span aria-hidden="true">*</span>
                   </label>
                   <select
-                    ref={refs.state}
                     id="state"
                     name="state"
                     required
@@ -638,7 +633,6 @@ export default function RequestAccessPage() {
                     Pincode <span aria-hidden="true">*</span>
                   </label>
                   <input
-                    ref={refs.pincode}
                     id="pincode"
                     name="pincode"
                     type="text"

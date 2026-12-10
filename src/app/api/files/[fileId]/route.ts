@@ -84,16 +84,20 @@ function streamFileResponse(
   });
 }
 
-export async function GET(req: Request, { params }: { params: { fileId: string } }) {
+export async function GET(
+  req: Request,
+  { params }: { params: Promise<{ fileId: string }> }
+) {
+  const { fileId } = await params;
   const { searchParams } = new URL(req.url);
   const mode = searchParams.get('mode') || 'preview'; // thumb | print | download | idcard
 
-  if (params.fileId === 'logo') {
+  if (fileId === 'logo') {
     return new NextResponse('Not found', { status: 404 });
   }
 
   const shop = await getAuthenticatedShop();
-  const isAdmin = isAdminAuthenticated();
+  const isAdmin = await isAdminAuthenticated();
 
   if (!shop && !isAdmin) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -102,7 +106,7 @@ export async function GET(req: Request, { params }: { params: { fileId: string }
   // Handle merged A4 ID Card PDF by orderId
   if (mode === 'idcard') {
     const order = await prisma.printOrder.findUnique({
-      where: { id: params.fileId },
+      where: { id: fileId },
       include: { files: true },
     });
     if (!order || (!isAdmin && order.shopId !== shop?.id)) {
@@ -150,7 +154,7 @@ export async function GET(req: Request, { params }: { params: { fileId: string }
   }
 
   const file = await prisma.orderFile.findUnique({
-    where: { id: params.fileId },
+    where: { id: fileId },
     include: { order: true },
   });
 

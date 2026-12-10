@@ -5,11 +5,15 @@ import { recordTraffic } from '@/lib/daily-summary';
 import { ensureCleanupScheduler } from '@/lib/cleanup';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 
-export async function GET(req: Request, { params }: { params: { slug: string } }) {
+export async function GET(
+  req: Request,
+  { params }: { params: Promise<{ slug: string }> }
+) {
   await ensurePrismaWal();
   ensureCleanupScheduler();
 
-  const slug = (params.slug || '').trim().toLowerCase();
+  const { slug: rawSlug } = await params;
+  const slug = (rawSlug || '').trim().toLowerCase();
   if (!/^[a-z0-9-]{2,60}$/.test(slug)) {
     return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
   }

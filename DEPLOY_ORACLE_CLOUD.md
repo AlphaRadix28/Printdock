@@ -20,10 +20,10 @@ Oracle Cloud's Always-Free ARM instance gives you **4 OCPUs, 24GB RAM, and 200GB
 
 ---
 
-## 2. Install Node.js 20+, LibreOffice & Caddy
+## 2. Install Node.js 22+, LibreOffice & Caddy
 ```bash
 sudo apt update && sudo apt upgrade -y
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs libreoffice-writer libreoffice-calc libreoffice-impress build-essential python3 caddy
 sudo npm install -g pm2
 ```

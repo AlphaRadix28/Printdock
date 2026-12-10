@@ -24,16 +24,13 @@ const nextConfig = {
   compress: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
-  experimental: {
-    instrumentationHook: true,
-    serverComponentsExternalPackages: [
-      'better-sqlite3',
-      'sharp',
-      'bcryptjs',
-      'file-type',
-      'node-cron',
-    ],
-  },
+  serverExternalPackages: [
+    'better-sqlite3',
+    'sharp',
+    'bcryptjs',
+    'file-type',
+    'node-cron',
+  ],
   async headers() {
     const baseSecurityHeaders = [
       { key: 'X-Content-Type-Options', value: 'nosniff' },
@@ -59,16 +56,6 @@ const nextConfig = {
         source: '/:path*',
         headers: baseSecurityHeaders,
       },
-      ...(isProd
-        ? [
-            {
-              source: '/_next/static/:path*',
-              headers: [
-                { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
-              ],
-            },
-          ]
-        : []),
       {
         source: '/api/files/logo/:path*',
         headers: [

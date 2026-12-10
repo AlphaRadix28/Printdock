@@ -30,7 +30,7 @@ async function getDirSizeBytes(dir: string): Promise<number> {
 }
 
 export async function GET() {
-  if (!isAdminAuthenticated()) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   ensureCleanupScheduler();

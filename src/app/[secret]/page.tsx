@@ -5,19 +5,24 @@ import { AdminDashboard } from '@/components/admin/AdminDashboard';
 
 export const dynamic = 'force-dynamic';
 
-export default function SecretAdminPage({ params }: { params: { secret: string } }) {
+export default async function SecretAdminPage({
+  params,
+}: {
+  params: Promise<{ secret: string }>;
+}) {
   assertProductionAdminConfig();
+  const { secret } = await params;
   const envSecret = (process.env.ADMIN_SECRET_PATH || '').trim();
   const expectedSecret =
     envSecret || (process.env.NODE_ENV === 'production' ? '' : 'control-vault-77');
-  if (!expectedSecret || !safeStringEqual(params.secret, expectedSecret)) {
+  if (!expectedSecret || !safeStringEqual(secret, expectedSecret)) {
     notFound();
   }
 
-  const admin = getAuthenticatedAdmin();
+  const admin = await getAuthenticatedAdmin();
   return (
     <AdminDashboard
-      secretPath={params.secret}
+      secretPath={secret}
       initiallyAuthenticated={admin !== null}
       initialAdminUser={admin?.username || ''}
     />

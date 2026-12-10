@@ -16,7 +16,9 @@ export function useDebouncedCallback<T extends (...args: never[]) => void | Prom
   delayMs = 600
 ) {
   const fnRef = useRef(fn);
-  fnRef.current = fn;
+  useEffect(() => {
+    fnRef.current = fn;
+  }, [fn]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const cancel = useCallback(() => {
@@ -44,7 +46,9 @@ export function useThrottledCallback<T extends (...args: never[]) => void>(
   intervalMs = 60
 ) {
   const fnRef = useRef(fn);
-  fnRef.current = fn;
+  useEffect(() => {
+    fnRef.current = fn;
+  }, [fn]);
   const lastRunRef = useRef(0);
 
   return useCallback(
